@@ -1,3 +1,5 @@
+![Vice Physique](banner.png)
+
 # Vice Physique
 
 A body-shape mod for GTA VI (Xbox Series build 1.0.2.1 on PC), running as a **direct ViceHook
