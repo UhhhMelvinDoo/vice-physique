@@ -1,0 +1,20 @@
+# Reference clones (re-clonable, pinned in PLAN.md)
+reference/
+
+# Build output
+src/build/
+*.obj
+*.pdb
+*.exp
+*.ilk
+*.map
+*.bak
+
+# OS junk
+Thumbs.db
+desktop.ini
+# Save backups taken before testing
+backups/
+
+# Internal decision log (kept locally, not published)
+/PLAN.md

@@ -1,0 +1,70 @@
+# Changelog
+
+**Vice Physique.** A standalone body-shape mod for GTA VI, running as a **direct ViceHook plugin**
+under Suspect Native (VISE) — no Kerosene in the chain. It is built on
+[Heavy Weight](https://github.com/sweetbellly/heavy-weight-kerosene) **1.3.4** by **sweetbellly**
+(GPL-3.0-or-later) — the original work it is made from; every credit to Heavy Weight and its
+sources stays.
+
+The mod's code lives in `src/upstream/vice_physique.cpp`, with the changes from the original marked
+inline — `// HW-BOUNCE`, `// HW-MENU`, `// HW-PACE`, `// HW-SHARE`, `// HW-STARTUP` — which are the
+internal changelog of where it diverges from 1.3.4.
+
+## 1.0.0 — 2026-12-30
+
+First release: the full feature set of Heavy Weight 1.3.4 plus the additions below.
+
+### Runs without Kerosene
+
+- A **direct ViceHook plugin**. A small host shim (`src/host/`) implements the slice of the Kerosene
+  addon API the mod uses — menu, items, saved values, notifications, ticks, events — on ViceHook, and
+  draws the menu on ViceHook's overlay. The addon's `vice_physique.cpp` is compiled against the
+  Kerosene addon header and links against a minimal 17-export ViceHook import set.
+- Upstream's `DllMain` is renamed at compile time so the host owns the real entry point; the addon's
+  save-hook attach and clean-up detach still happen unchanged.
+
+### Menu
+
+- **Four tabs — Status | Stages | Body | Clothes** — replacing the flat Kerosene addon pages. Q/E
+  cycles tabs, 1–4 jump. The former Bounce page was dissolved: its values now sit with each body's
+  editor.
+- **Pad controls**: LB + D-pad down opens the menu; LB/RB switch tabs while it is open; held slider
+  adjust keys accelerate (×5 from the first repeat, ×10 after a second, ×20 after a third).
+- **Fat/Muscle ±1** moves the preview — not the real body — while the matching preview is on.
+- Belly Softness / Belly Settling renamed **Bounce** Softness / **Bounce** Settling: they govern the
+  belly, breast and butt together.
+- The **Min Fat** editor gains the physics rows (no fit rows — Min's fit rows would be dead below
+  Low); the **Max Muscles** editor is unchanged.
+
+### New features
+
+- **Bounce physics** — breast and butt bounce ported from Kerosene's body shape: damped-spring
+  weights that lag behind the animation, overshoot and settle. Value-gated — 0 is the game's own
+  motion, so nothing changes until a value is raised. The belly's springs were already in 1.3.4; this
+  adds the other two tissues and blends the Min/Max body values at the ends (the Min set below the
+  game's Low, the Max set above it). Garment bones over the breasts and butt follow the swing (below).
+- **Garment bones follow the bounce** — the bra's own bones (straps included) take their side's breast
+  swing at 1.0, the tops' chest front at 0.6; the bottoms' rear bones take the butt's swing at 1.0,
+  the pelvis and upper-thigh bones at 0.6. Fixed shares (Kerosene's `followOf` mapping), no slider.
+- **Stage Pace** (Status tab, 1–4×) — multiplies the mod's own day-by-day stage changes: a calorie
+  surplus night at the game's Max, a deficit night at its Low, and the levels the mod holds. The
+  game's own level pace and its night message are untouched.
+- **Copy Body / Paste Body** (each editor) — share a body as text through the Windows clipboard. Copy
+  puts the body's file text on the clipboard; Paste takes the played character's rows back and applies
+  them like a preset load.
+- **Start notice** — "Vice Physique: running   Menu: F6 or LB + Down" once the world loads, in the
+  other mods' start-notice form.
+
+### Kept from 1.3.4 (unchanged)
+
+All of upstream's features: the 18 fat stages, muscle to level 10/11, gym weights for every muscle
+level, the stuffed belly, the Making Gainz logic, the presets and four editors, belly physics,
+arms-avoid-hips, per-garment fit, the Fitness app and pause-menu stage names and weight, and
+per-save-slot persistence.
+
+### License
+
+GPL-3.0-or-later. Vice Physique is a fork of **Heavy Weight by sweetbellly**; the body-control
+tables and methods originate from Kerosene (ACDevkit, MIT) and related work. See
+`src/upstream/LICENSE`, `CREDITS.txt` and `LICENCES.txt`. A fan project, not affiliated with
+Rockstar Games or Take-Two; no game files are included.

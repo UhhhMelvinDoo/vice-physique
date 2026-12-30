@@ -1,0 +1,23 @@
+; Minimal ViceHook import set for the Vice Physique host shim.
+; The installed ViceHook.dll lacks 7 of the 0.38.0 SDK def's exports (gravity*, getHookKeyDefault/Name,
+; passHookKeys, resetHookKeys) — none are needed here, so they stay out of the import table.
+; Every export below is present in the installed ViceHook.dll (checked 2026-12-30).
+LIBRARY ViceHook.dll
+EXPORTS
+    scriptRegister
+    scriptUnregister
+    scriptWait
+    nativeInit
+    nativePush64
+    nativeCall
+    keyboardHandlerRegister
+    keyboardHandlerUnregister
+    blockGameInput
+    holdGamePad
+    drawRect
+    drawText
+    showNotification
+    logLine
+    getGameBase
+    getGameVersion
+    getHookVersion
