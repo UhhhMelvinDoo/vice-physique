@@ -15,6 +15,7 @@
 namespace menu {
 
 bool g_captureInput = false;
+float g_seeThrough = 0.f;  // VP-SEE: the panel's see-through, percent — Vice Physique's Menu See-Through slider sets it
 
 static const DWORD kOpenKey = VK_F6;
 static const DWORD kChordKey = 0x10000;  // LB + D-pad down completed: open only (no real VK, so it can't collide)
@@ -46,7 +47,8 @@ struct Nav {
 // title that is not there (an upstream rename, say) skips its tab, said once in the log.
 struct Tab { const char* label; const char* title; };
 const Tab kTabs[] = {{"Status", "Vice Physique"}, {"Stages", "Vice Physique Stages"},
-                     {"Body", "Vice Physique Body"}, {"Clothes", "Vice Physique Clothes"}};  // HW-MENU: the Bounce tab dissolved into the editors
+                     {"Body", "Vice Physique Body"}, {"Presets", "Vice Physique Presets"},  // VP-PRESET: the custom bodies
+                     {"Clothes", "Vice Physique Clothes"}};  // HW-MENU: the Bounce tab dissolved into the editors
 constexpr int kNTabs = int(sizeof kTabs / sizeof kTabs[0]);
 
 static uint32_t pageIdByTitle(const char* title) {
@@ -369,8 +371,12 @@ void draw() {
     if (nav.scroll > maxScroll) nav.scroll = std::max(0, maxScroll);
     if (nav.scroll < 0) nav.scroll = 0;
 
-    drawRect(kX, kY0, kW, 1.0f - 2.0f * kY0, 0x0D1117F2u);            // panel
-    drawRect(kX, kY0, kW, kHeadH, 0x1B2838FFu);                       // title bar
+    // VP-SEE: as the slider asks, the panel's, title bar's and footer's alpha scale down (to 15% at 100%) and the
+    // character shows through; the text and rows stay as they are.
+    const float seeA = 1.f - 0.85f * std::min(1.f, std::max(0.f, g_seeThrough * 0.01f));
+    auto a = [seeA](uint32_t c) { return seeA >= 1.f ? c : (c & 0xFFFFFF00u) | uint32_t(float(c & 0xFF) * seeA); };
+    drawRect(kX, kY0, kW, 1.0f - 2.0f * kY0, a(0x0D1117F2u));            // panel
+    drawRect(kX, kY0, kW, kHeadH, a(0x1B2838FFu));                       // title bar
     drawText(p->title.c_str(), kX + kW * 0.5f, kY0 + 0.011f, 0.019f, 0xFFFFFFFFu, 1);
     // HW-MENU: the tab strip, in place of the old breadcrumb: the tabs are the context now.
     const float tabW = kW / float(kNTabs);
@@ -405,7 +411,7 @@ void draw() {
     }
 
     const float footY = 1.0f - kY0 - kFootH;
-    drawRect(kX, footY, kW, kFootH, 0x11161DF0u);
+    drawRect(kX, footY, kW, kFootH, a(0x11161DF0u));
     std::vector<std::string> lines;
     if (nav.sel >= 0 && nav.sel < int(rows.size())) {
         wrapLines(rows[size_t(nav.sel)].it->description, 95, lines);

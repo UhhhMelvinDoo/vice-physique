@@ -10,6 +10,31 @@ The mod's code lives in `src/upstream/vice_physique.cpp`, with the changes from 
 inline — `// HW-BOUNCE`, `// HW-MENU`, `// HW-PACE`, `// HW-SHARE`, `// HW-STARTUP` — which are the
 internal changelog of where it diverges from 1.3.4.
 
+## 1.1.0 — 2026-12-30
+
+### Added
+
+- **Edit Current Body** (Body tab) — shape the body you wear now: start from what it is with **Start From
+  Current Body**, or from scratch, on the same part pages as the other editors. The shaped body is kept in
+  its own file. **Hold Body** (Body tab) makes it what is worn — sleep and the night's stage and weight
+  changes cannot alter it, while the Fitness app keeps running underneath; off, the body follows the stages
+  as always. What the current body does not shape keeps following the stages.
+- **Menu See-Through** (Status tab) — the menu panel turns translucent while it is open (0–100%), so the
+  character stays in view beside it.
+- **Presets tab** — twelve numbered slots for the bodies you shape, each marked Used or Empty. Open a slot to
+  wear its body as a preview (it comes off when you go back), set it as Max Fat, Max Muscle or Min Fat,
+  save a new one over it, or delete it. Saved bodies persist across sessions.
+- **Fullness Per Bite** (Edit Stuffed Belly) — how much of the belly one bite or drink fills; food values
+  are scaled so the percent is exactly what a bite fills. Default 25%: four bites fill you up. A **belly
+  notification** (top right) shows how full the belly is after eating.
+- The **start notice** now shows the mod's version.
+
+### Fixed
+
+- **Autosave** — body, stage and setting changes are kept reliably across quitting and reloading; some
+  were lost before.
+- The Status tab's **"Save" slot row** is gone — it only showed which game save was loaded.
+
 ## 1.0.0 — 2026-12-30
 
 First release: the full feature set of Heavy Weight 1.3.4 plus the additions below.

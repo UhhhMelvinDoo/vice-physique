@@ -15,6 +15,12 @@ namespace shim {
 
 double now();  // seconds since host start (steady clock)
 
+// Vice Physique runs on ViceHook, not on the real Kerosene, so it is not bound by Kerosene's
+// internal page limit: the shim keeps pages in a growable vector the renderer handles at any
+// size. This is the host's own page cap (Kerosene's KEROSENE_MAX_MENUS is 32). The menu uses
+// 39 pages: 27 for the tabs, the three editors and the testing pages, plus the 12 body slots.
+constexpr uint32_t kMaxMenus = 48;
+
 enum Kind : int {
     K_ACTION = 0, K_TOGGLE = 1, K_INT = 2, K_FLOAT = 3,
     K_LIST = 4, K_LINK = 5, K_INFO = 6, K_HEADER = 7

@@ -47,7 +47,9 @@ static Item* find(uint32_t item) {
 static void limitLog() {
     if (!g.limitLogged) {
         g.limitLogged = true;
-        logLine("[Vice Physique host] shim: a Kerosene limit was hit (32 pages / 128 items per page)");
+        char buf[160];
+        snprintf(buf, sizeof buf, "[Vice Physique host] shim: a menu limit was hit (%u pages / %d items per page)", kMaxMenus, int(KEROSENE_MAX_ITEMS_PER_MENU));
+        logLine(buf);
     }
 }
 
@@ -131,7 +133,7 @@ static int32_t KEROSENE_CALL hk_register_tick(void*, KeroTickFn fn, void* user) 
 }
 
 static KeroMenu KEROSENE_CALL hk_menu_create(void*, const char* title) {
-    if (g.pages.size() >= KEROSENE_MAX_MENUS) { limitLog(); return 0; }
+    if (g.pages.size() >= kMaxMenus) { limitLog(); return 0; }
     g.pages.push_back(Page{ cut(title, KEROSENE_MAX_LABEL), {} });
     return uint32_t(g.pages.size());
 }

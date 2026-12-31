@@ -46,6 +46,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>  // VP-PRESET: the preset stamps
 #include <fstream>
 #include <map>
 #include <set>
@@ -54,6 +55,12 @@
 #include <vector>
 #include <array>
 #include <atomic>
+
+// VP-SEE: the host renderer's see-through (kero_menu.cpp), in percent — the Menu See-Through slider's callback
+// (below, in the anonymous namespace) sets it, and the renderer scales the panel's alpha by it.
+namespace menu {
+extern float g_seeThrough;
+}
 
 namespace {
 
@@ -325,13 +332,15 @@ bool g_bodyDirty[2] = {};  // to be written
 // The body at Min: the same rows, added to what the character has at the game's Low (whatever muscles). presets\\<who>_min.ini,
 // defaults\\min\\*.ini. None: the game's Low.
 enum Part14 { FAT = 0, MUSCLE = 1, LEAN = 2, SETS = 3 };
-Body g_muscle[2], g_lean[2];
-bool g_muscleDirty[2] = {}, g_leanDirty[2] = {};
-const char* const kSetFile[SETS] = {"_14.ini", "_muscle.ini", "_min.ini"};
-const char* const kSetDir[SETS] = {"defaults\\", "defaults\\muscle\\", "defaults\\min\\"};
-const char* const kSetName[SETS] = {"body", "muscles", "body at Min"};
-Body& bodyOf(int set, int who) { return set == MUSCLE ? g_muscle[who] : set == LEAN ? g_lean[who] : g_body[who]; }
-bool& dirtyOf(int set, int who) { return set == MUSCLE ? g_muscleDirty[who] : set == LEAN ? g_leanDirty[who] : g_bodyDirty[who]; }
+constexpr int CURSET = SETS;  // VP-CURB: the current body (Edit Current Body) — a fourth body, not one of the three preset targets, so the preset loops stay at SETS
+Body g_muscle[2], g_lean[2], g_cur[2];
+bool g_muscleDirty[2] = {}, g_leanDirty[2] = {}, g_curDirty[2] = {};
+bool g_holdBody = false;  // VP-CURB: Hold Body — on, the shaped current body is what is worn, through sleep and the night's changes; saved in values.ini like the other toggles
+const char* const kSetFile[SETS + 1] = {"_14.ini", "_muscle.ini", "_min.ini", "_current.ini"};  // VP-CURB: the current body's own file
+const char* const kSetDir[SETS] = {"defaults\\", "defaults\\muscle\\", "defaults\\min\\"};  // the current body has no defaults folder of ready-made ones
+const char* const kSetName[SETS + 1] = {"body", "muscles", "body at Min", "current body"};  // VP-CURB
+Body& bodyOf(int set, int who) { return set == MUSCLE ? g_muscle[who] : set == LEAN ? g_lean[who] : set == CURSET ? g_cur[who] : g_body[who]; }
+bool& dirtyOf(int set, int who) { return set == MUSCLE ? g_muscleDirty[who] : set == LEAN ? g_leanDirty[who] : set == CURSET ? g_curDirty[who] : g_bodyDirty[who]; }
 const std::pair<const char*, float> kMuscleStart[] = {{"body.upper_arm_muscle", 60.f}, {"body.triceps", 30.f}, {"body.forearm_muscle", 40.f}, {"body.shoulder_muscle", 30.f},
                                                       {"body.back_muscle", 30.f}, {"body.chest_muscle", 40.f}, {"body.neck_muscle", 10.f}, {"body.thigh_muscle", 40.f},
                                                       {"body.calf_muscle", 40.f}, {"body.butt_muscle", 20.f}};
@@ -382,13 +391,17 @@ void loadShapes() {
         if (!ownLow && !madeLow) l = kNothing;
         g_lean[w].v = l, g_lean[w].s = compile(l, w), g_leanDirty[w] = false;
         logf("%s's body at Min: %s", whoName(w), ownLow ? "own" : madeLow ? kShippedLean[w] : "the game's Low");
+        Vals cv;  // VP-CURB: the current body, from its own file; empty until one is shaped in Edit Current Body
+        const bool ownCur = fileVals(bodyFile(w, CURSET), w, cv, nullptr, false);
+        g_cur[w].v = cv, g_cur[w].s = compile(cv, w), g_curDirty[w] = false;
+        if (ownCur) logf("%s's current body: own", whoName(w));
     }
     shapesChanged();
 }
 std::string bodyText(int who, const Vals& v, int set = 0) {
-    const bool mus = set == MUSCLE;
-    std::string t = std::string(mus ? "# Vice Physique: the added muscles of " : "# Vice Physique: the body of ") + whoName(who) + (set == LEAN ? " at Min" : " at Max") + ". Written by " +
-                    (mus ? "Edit Max Muscles" : set == LEAN ? "Edit Min Fat" : "Edit Max Fat") + " in the addon's menu.\r\n"
+    const bool mus = set == MUSCLE, cur = set == CURSET;  // VP-CURB
+    std::string t = std::string(mus ? "# Vice Physique: the added muscles of " : cur ? "# Vice Physique: the current body of " : "# Vice Physique: the body of ") + whoName(who) + (cur ? std::string("") : set == LEAN ? " at Min" : " at Max") + ". Written by " +
+                    (mus ? "Edit Max Muscles" : cur ? "Edit Current Body" : set == LEAN ? "Edit Min Fat" : "Edit Max Fat") + " in the addon's menu.\r\n"
                     "# After a change by hand: Body > Reload Settings Files.\r\n";  // HW-MENU: the reload moved to the Body tab
     auto row = [&](const std::string& key) {
         auto it = v.find(key);
@@ -397,7 +410,7 @@ std::string bodyText(int who, const Vals& v, int set = 0) {
         snprintf(b, sizeof b, "%s.%s=%g\r\n", whoKey(who), key.c_str(), double(it->second));
         t += b;
     };
-    t += set == LEAN ? "# Body, percent, on top of the character's at the game's Low. Below 0: less.\r\n" : mus ? "# Body, percent, on top of the game's Muscle Max and the fat of the time.\r\n" : "# Body, percent, on top of the character's own.\r\n";
+    t += cur ? "# Body, percent, on top of the character's own: the current body, worn while Hold Body is on.\r\n" : set == LEAN ? "# Body, percent, on top of the character's at the game's Low. Below 0: less.\r\n" : mus ? "# Body, percent, on top of the game's Muscle Max and the fat of the time.\r\n" : "# Body, percent, on top of the character's own.\r\n";  // VP-CURB
     for (const Control& c : kControls) row(std::string("body.") + c.key);
     t += "# Face fat, percent: cheeks, jaw (jowls), chin (double chin). 0 is none, up to 200.\r\n";
     for (const char* f : kFacePart) row(std::string("face.") + f);
@@ -1132,10 +1145,24 @@ void addStuffed(int who, const Vec& own, Vec& out) {
     }
 }
 Vec bodyTargets(int who, int stage, const Vec& own, float love, float m, uintptr_t ped);
+bool curWorn(int who);  // VP-CURB: (defined below, by the editor's struct — the current body is worn)
+// VP-CURB: the shaped current body over the stage's blend: every control the current body shapes takes its absolute value, so
+// the night's changes cannot alter it. What it does not shape keeps the stage's own value, and the stuffed belly is added on top after.
+void curOver(int who, const Vec& own, Vec& out) {
+    if (!curWorn(who)) return;
+    const Vec base = baseVec(who);
+    const ShapeFile& cs = g_cur[who].s;
+    for (const Control& c : kControls) {
+        if (!base.count(c.more) || !g_cur[who].v.count(std::string("body.") + c.key)) continue;  // the character has none, or it is not shaped: the stage's value stays
+        if (own.count(c.more)) out[c.more] = cs.abs.at(c.more);
+        if (c.less && own.count(c.less) && cs.abs.count(c.less)) out[c.less] = cs.abs.at(c.less);
+    }
+}
 // The control values a ped gets over what the game has on it (own).
 Vec targets(int who, int stage, const Vec& own, float love = 0, float m = 0, uintptr_t ped = 0) {
     if (stage < 0) return {};
     Vec out = bodyTargets(who, stage, own, love, m, ped);
+    curOver(who, own, out);  // VP-CURB
     addStuffed(who, own, out);
     return out;
 }
@@ -1168,7 +1195,14 @@ Vec bodyTargets(int who, int stage, const Vec& own, float love, float m, uintptr
 
 // The stage a character shows: Preview is for the played one only.
 // While the body at Max is open in the editor, that one; with the muscles open, all of those on the fat it has.
-struct Edit { bool on = false; int who = -1, set = 0; double beat = -10; Vals was; } g_edit;
+// VP-PRESET: a slot's page previews the same way (preview): its body on while the page is open, was/wasS back on leave.
+struct Edit { bool on = false; int who = -1, set = 0; double beat = -10; Vals was; ShapeFile wasS; bool preview = false; int pslot = -1; } g_edit;
+// VP-CURB: the current body is worn — Hold Body on with one shaped, or its editor open (a preview of it, however Hold is).
+bool curWorn(int who) {
+    if (who < 0 || who > 1 || g_cur[who].v.empty()) return false;
+    return g_holdBody || (g_edit.on && g_edit.set == CURSET && g_edit.who == who);
+}
+bool curHas(int who, const char* key) { return curWorn(who) && g_cur[who].v.count(key) != 0; }  // VP-CURB: what the worn current body shapes of a row (face.*, fit.*, physics.*, stats.weight)
 int shownStage(int w);
 float shownAdded(int w);
 float shownMuscle(int w) {
@@ -1192,7 +1226,7 @@ int shownLevel(int w) {
     return g_previewMuscleAt > 3 && (w == JASON || gameLevel(shownStage(w)) > 0) ? 3 : g_previewMuscleAt;  // (the game has no Enhanced with fat)
 }
 int shownStage(int w) {
-    if (g_edit.on && w == g_edit.who && w == g_pedWho && g_edit.set != MUSCLE) return g_edit.set == LEAN ? kLowest : kStages - 1;
+    if (g_edit.on && w == g_edit.who && w == g_pedWho && g_edit.set != MUSCLE && g_edit.set != CURSET) return g_edit.set == LEAN ? kLowest : kStages - 1;  // VP-CURB: the current body's editor leaves the stage as it is — its body is worn over it
     return g_preview && w == g_pedWho ? g_previewStage : stageOf(w);
 }
 
@@ -1529,6 +1563,9 @@ void dropCandidate() {
 }
 // Called when the played ped changed: a pending load is applied now. first: the session's first one, however long it took to come.
 void loadConfirm(bool first = false) {
+    // VP-SAVE: what the last slot had goes to its file before another slot's load overwrites the state (reloading the
+    // same slot must still read its file, so that one is not flushed)
+    if (g_candidate >= 0 && g_loadedSlot >= 0 && g_loadedSlot != g_candidate) keepStages(g_loadedSlot);
     if (g_candidate >= 0 && (first || GetTickCount64() - g_candidateT < kConfirm)) applyLoad(g_candidate);
     dropCandidate();
 }
@@ -1930,8 +1967,10 @@ void calTick() {
 // The record's food (S+16) goes up with every bite, as far as 125; so do the amounts of its list of meals (S+64: +8 an array, +16 how many;
 // entries of 12 bytes from +28 on: item, time, amount), which the game empties now and then. Workouts take from the food, the day's end sets
 // it to 0 (and takes the timer out). Digested by the game's clock, so sleeping and waiting count.
-constexpr float kFullFood = 120.f;  // what fills an empty belly: twelve protein shakes, six chocolate bars
+constexpr float kFullFood = 100.f;  // VP-BELLY: what fills an empty belly: ten protein shakes, five chocolate bars (was 120; at 100 a shake's 10 food units are exactly 10%, so the slider's percent is what a bite fills)
 float g_stuffHours = 8.f;          // from full to empty
+int g_bitePct = 25;                // VP-BELLY: what one bite fills of the belly, percent — the Fullness Per Bite slider's value (the user's 25: four bites fill you up)
+double g_hudUntil = -1;            // VP-BELLY: until when the corner HUD shows the belly — every bite and drink sets it four seconds on
 struct FoodSeen { uintptr_t S = 0; float food = 0, meals = 0; } g_food[2];
 int64_t g_stuffClock = -1;  // the game's time at the last look, in minutes
 void stuffForget() { g_food[0] = g_food[1] = FoodSeen{}, g_stuffClock = -1, g_stuffShown[0] = g_stuffShown[1] = -1; }
@@ -2045,12 +2084,31 @@ void stuffTick() {
         if (recOk(w, r)) now.S = g_rec[w].S, memcpy(&now.food, &r[4], 4), now.meals = mealsOf(now.S);
         const float up = std::max(now.S && std::isfinite(now.food) ? eaten(g_food[w], now, !dayTimer(now.S)) : 0.f, w == eater ? bites : 0.f);
         if (up > 0.01f) {
-            g_st[w].full = std::min(1.f, g_st[w].full + up / kFullFood);
+            g_st[w].full = std::min(1.f, g_st[w].full + up * float(g_bitePct) / (10.f * kFullFood));  // VP-BELLY: the Fullness Per Bite share — a shake's worth of food (10) at the slider's percent
+            if (w == g_pedWho) g_hudUntil = g_now + 4.0;  // VP-BELLY: the corner HUD while the player eats or drinks
             logf("%s: ate %.1f (food %.1f -> %.1f): %.0f%% full%s", whoName(w), up, g_food[w].food, now.food, g_st[w].full * 100, w == g_pedWho ? "" : ", not the one played");
         }
         g_food[w] = now;
         if (g_st[w].full != was) g_dirty = true;
     }
+}
+// VP-BELLY: the corner HUD — how full the belly is while the player eats or drinks, top right (the user's ask), on
+// ViceHook's own draw (the import set has it; main.h reaches here through natives.h). Plate, stripe and bar are
+// constants tuned in game; the fade is the last seconds of g_hudUntil. It runs every frame from tick(), ped or not
+// — the guards are here.
+void hudTick() {
+    if (!g_enabled || !g_stuffOn || g_pedWho < 0 || g_now >= g_hudUntil) return;
+    const float left = float(g_hudUntil - g_now);
+    const float fade = left < 0.75f ? std::max(0.f, left / 0.75f) : 1.f;
+    auto col = [fade](uint32_t c) { return (c & 0xFFFFFF00u) | uint32_t((c & 0xFF) * fade); };
+    char text[32];
+    snprintf(text, sizeof text, "Belly %d%%", int(std::lround(g_st[g_pedWho].full * 100)));
+    const float full = std::min(1.f, std::max(0.f, g_st[g_pedWho].full));
+    drawRect(0.885f, 0.022f, 0.100f, 0.046f, col(0x0E1118E8u));    // the plate, in the top right corner
+    drawRect(0.981f, 0.022f, 0.004f, 0.046f, col(0xE8A33DFFu));    // the stripe, on the plate's outer edge
+    drawText(text, 0.976f, 0.0275f, 0.0125f, col(0xF2F2F7FFu), 2);
+    drawRect(0.893f, 0.050f, 0.083f, 0.009f, col(0x1B2838FFu));    // the bar's ground
+    drawRect(0.893f, 0.050f, 0.083f * full, 0.009f, col(0xE8A33DFFu));
 }
 double g_skinAt = 0;
 bool missionHolds(int w);
@@ -3337,6 +3395,7 @@ void weightTick() {  // each tick: the muscle levels the bodies were dressed for
     }
 }
 float stageWeight(int who, int stage, float game) {
+    if (curHas(who, "stats.weight") && g_cur[who].s.weight > 0) return g_cur[who].s.weight;  // VP-CURB: the weight the current body is shaped with, worn as it is (0: the game's own number)
     if (stage < 0) return game;
     const float fat = g_weightA[who][stage] * game + g_weightB[who][stage];
     return game + (fat - game) * g_weightShare[who].load() + g_weightMore[who];
@@ -5085,19 +5144,24 @@ void copyJobCb(uintptr_t job) {
 
 // What a stage gets of a number of the body at Max: from nothing at the game's Max on.
 float stageNum(int who, int stage, float ShapeFile::*what) { return g_body[who].s.*what * partOf(stage) * fatShare(who, shownMuscle(who)) + g_muscle[who].s.*what * shownAdded(who); }
-float stageShoulder(int who, int stage) { return stageNum(who, stage, &ShapeFile::shoulder); }  // centimetres
-float stageArmsOut(int who, int stage) { return stageNum(who, stage, &ShapeFile::armsOut); }    // degrees
+float stageShoulder(int who, int stage) { return curHas(who, "fit.shoulder_w") ? g_cur[who].s.shoulder : stageNum(who, stage, &ShapeFile::shoulder); }  // centimetres  // VP-CURB
+float stageArmsOut(int who, int stage) { return curHas(who, "fit.arms_out") ? g_cur[who].s.armsOut : stageNum(who, stage, &ShapeFile::armsOut); }    // degrees  // VP-CURB
 // How far the arms are on their way out: as the stage that asks for them, the further one of fat and muscles. The push off the hips is whole
 // a third of the way on already, as it is there to keep the hands out of the body.
 Shares stageShares(int who, int stage) {
     const ShapeFile &f = g_body[who].s, &m = g_muscle[who].s;
     const float tf = partOf(stage), tm = shownAdded(who);
-    const float turn = std::max(f.armsOut > 0 ? tf * fatShare(who, shownMuscle(who)) : 0.f, m.armsOut > 0 ? tm : 0.f), hip = std::max(f.hipsGap[g_st[who].muscle > 0] > kNoGap ? tf : 0.f, m.hipsGap[1] > kNoGap ? tm : 0.f);
+    // VP-CURB: what the worn current body shapes is worn as it is shaped, all the way
+    const float turn = std::max(curHas(who, "fit.arms_out") ? (g_cur[who].s.armsOut > 0 ? 1.f : 0.f) : f.armsOut > 0 ? tf * fatShare(who, shownMuscle(who)) : 0.f, m.armsOut > 0 ? tm : 0.f);
+    const float hip = std::max(curHas(who, "fit.arm_gap") || curHas(who, "fit.arm_gap_no_muscle") ? (g_cur[who].s.hipsGap[g_st[who].muscle > 0] > kNoGap ? 1.f : 0.f) : f.hipsGap[g_st[who].muscle > 0] > kNoGap ? tf : 0.f,
+                               m.hipsGap[1] > kNoGap ? tm : 0.f);
     return {turn > 0 ? turn : 1.f, std::min(1.f, 3.f * hip)};
 }
 // The gap kept between arms and hips (centimetres), kNoGap: none asked for. The same at every stage above the game's.
 float stageHips(int who, int stage) {  // (the fat's and the muscles': the wider one)
-    const float fat = overMax(stage) && g_body[who].s.ok ? g_body[who].s.hipsGap[g_st[who].muscle > 0] : kNoGap;
+    const float fat = curHas(who, "fit.arm_gap") || curHas(who, "fit.arm_gap_no_muscle")
+                            ? g_cur[who].s.hipsGap[g_st[who].muscle > 0]  // VP-CURB: the worn current body's, what it shapes
+                            : overMax(stage) && g_body[who].s.ok ? g_body[who].s.hipsGap[g_st[who].muscle > 0] : kNoGap;
     return shownAdded(who) > 0 && g_muscle[who].s.ok ? std::max(fat, g_muscle[who].s.hipsGap[1]) : fat;
 }
 // How a stage's belly swings: not at all up to the game's Max, then towards the body at Max.
@@ -5122,12 +5186,24 @@ BellyMove stageBelly(int who, int stage) {
         const float t = partOf(stage) * fatShare(who, shownMuscle(who));  // HW-BOUNCE: the Max body above the game's Max
         b.breast = g_body[who].s.belly.breast * t, b.butt = g_body[who].s.belly.butt * t;
     }
+    if (curWorn(who)) {  // VP-CURB: what the worn current body shapes of the bounce is worn as it is shaped; the rest keeps the stage's
+        const Vals& v = g_cur[who].v;
+        const BellyMove& cb = g_cur[who].s.belly;
+        if (v.count("physics.belly")) b.swing = cb.swing;
+        if (v.count("physics.belly_soft")) b.soft = cb.soft;
+        if (v.count("physics.belly_rest")) b.rest = cb.rest;
+        if (v.count("physics.breast")) b.breast = cb.breast;
+        if (v.count("physics.butt")) b.butt = cb.butt;
+    }
     return b;
 }
 // The face a stage gets: none up to the game's Max, then towards the body at Max.
 Face stageFace(int who, int stage) {
     Face f{};
     for (int i = 0; i < NF; ++i) f[i] = std::min(kFaceMost, std::max(-kFaceMost, g_body[who].s.face[i] * partOf(stage) * fatShare(who, shownMuscle(who)) + g_muscle[who].s.face[i] * shownAdded(who) + g_lean[who].s.face[i] * lowPart(stage) * fatShare(who, shownMuscle(who))));
+    if (curWorn(who))  // VP-CURB: the worn current body's face, what it shapes; the rest keeps the stage's
+        for (int i = 0; i < NF; ++i)
+            if (g_cur[who].v.count(std::string("face.") + kFacePart[i])) f[i] = std::min(kFaceMost, std::max(-kFaceMost, g_cur[who].s.face[i]));
     return f;
 }
 // A garment's bone: GM_ and a layer (L00.., U00.., BRA, or SRFL: things worn on top of clothes), not GM_CULL.
@@ -6170,6 +6246,11 @@ void armsTick(Ped me, double dt) {
         cfit::g_armsLeft[i].store(off[i] ? std::max(0.f, a - d / 0.1f) : held[i] > 0 ? a : std::min(1.f, a + d / 0.4f), std::memory_order_relaxed);
     }
 }
+
+// HW-FORK: the version Vice Physique reports; the feature base is upstream Heavy Weight 1.3.4 (see
+// CHANGELOG.md). One source for the addon info, the start log and the start notice, so they never disagree.
+constexpr const char* kForkVersion = "1.1.0";
+
 void tick(void*, double dt) {
     g_tickThread = GetCurrentThreadId();
     menuTickOver();
@@ -6178,6 +6259,9 @@ void tick(void*, double dt) {
     if (g_dirty && g_now >= saveAt) {
         saveState();
         saveAt = g_now + 2.0;
+        // VP-SAVE: the loaded slot's stages go with them — a save's load overwrites the state from saves.ini, so a change
+        // that never reached that file was lost at the next load. Not while a load may be under way.
+        if (g_loadedSlot >= 0 && g_candidate < 0 && g_burst.empty()) keepStages(g_loadedSlot);
     }
     if (!gameOk()) return;
     if (g_evLockInit) takeSaveEvents();
@@ -6219,6 +6303,7 @@ void tick(void*, double dt) {
     }
     editTick(who >= 0 && ped ? who : -1);
     stuffPageTick();
+    hudTick();  // VP-BELLY: every frame, ped or not — the guards are inside
     if (who < 0 || !ped) {
         quickOff();
         cfit::tick({});
@@ -6230,7 +6315,7 @@ void tick(void*, double dt) {
     // ped is there, when the notice is seen. Fired at init it went away in the load (ViceHook's notices last only
     // a few seconds). A plugin reload (Insert) starts it again: the flag is new with the module.
     static bool helloShown = false;
-    if (!helloShown) helloShown = true, notifyf("Vice Physique: running   Menu: F6 or LB + Down");
+    if (!helloShown) helloShown = true, notifyf("Vice Physique %s: running   Menu: F6 or LB + Down", kForkVersion);  // VP-START: the version with it
     if (!g_attrTried) {
         g_attrTried = true;
         if (hookAttrThunk()) logf("fat level report hooked (game+%X)", kAttrThunk);
@@ -6361,10 +6446,6 @@ void txtStage(void*, char* o, uint32_t n) {
     const int w = menuWho(), s = stageOf(w);
     if (s < 0) snprintf(o, n, "waiting for the game's level (load a save)");
     else snprintf(o, n, "%s%s", kStageName[s], plusText(kVanillaName[g_st[w].vanilla], s >= kStages ? kStages - 1 - s : s - g_st[w].vanilla).c_str());
-}
-void txtSlot(void*, char* o, uint32_t n) {
-    if (g_loadedSlot < 0) snprintf(o, n, "none loaded yet");
-    else snprintf(o, n, "slot %d", g_loadedSlot);
 }
 
 // Fat +1 / -1 and Muscle +1 / -1: through every level, the game's own set along with ours. While the story holds Lucia's fifth level
@@ -6550,10 +6631,10 @@ const PartRow kPartRows[] = {  // the labels of Kerosene's Body Shape
     {4, "biceps", "Biceps"}, {4, "triceps", "Triceps"}, {4, "forearm_fat", "Forearm Fat"}, {4, "forearm_muscle", "Forearm Muscle"},
     {5, "back_fat", "Back Fat"}, {5, "back_muscle", "Back Muscle"}, {5, "neck_fat", "Neck Fat"}, {5, "neck_muscle", "Neck Muscle"}};
 KeroItem g_lessFat = 0, g_skinRow[5] = {};
-KeroMenu g_bodyPage[SETS] = {}, g_partPage[SETS][kParts] = {}, g_defaultsPage[SETS] = {};  // the fat's, the muscles'
+KeroMenu g_bodyPage[SETS + 1] = {}, g_partPage[SETS + 1][kParts] = {}, g_defaultsPage[SETS + 1] = {};  // the fat's, the muscles', the Min's, the current body's  // VP-CURB
 std::vector<KeroItem> g_bodyRows;  // those there is no use for without a body
 std::vector<Slider> g_sliders;
-std::vector<Default> g_defaults[SETS];
+std::vector<Default> g_defaults[SETS + 1];  // VP-CURB: room for the current body's, though it has none of ready-made ones
 int g_pagesWho = -2;        // whose body the pages show; -1 nobody's, -2 to be made anew
 double g_bodySaveAt = 0;    // when changes are written, at the latest
 std::string stageText(int stage) { return std::to_string(stagePlace(stage) + 1) + " - " + kStageName[stage]; }
@@ -6578,7 +6659,7 @@ void fillSliders() {
     g_filling = false;
 }
 void saveNow() {
-    for (int set : {FAT, MUSCLE, LEAN})
+    for (int set : {int(FAT), int(MUSCLE), int(LEAN), CURSET})  // VP-CURB: the current body saves with the others
         for (int w = 0; w < 2; ++w) if (dirtyOf(set, w)) saveBody(w, set);
 }
 void changed() {
@@ -6589,17 +6670,25 @@ void changed() {
     shapesChanged();
 }
 void editEnd() {
-    if (g_edit.on) logf("editor: %s's body closed", whoName(g_edit.who)), g_edit.on = false, g_skinAt = 0, ++cfit::g_version;
+    if (g_edit.on) {
+        if (g_edit.preview) {  // VP-PRESET: the previewed body back to what it was; nothing is saved over it
+            Body& b = bodyOf(g_edit.set, g_edit.who);
+            b.v = g_edit.was, b.s = g_edit.wasS;
+            logf("preset preview: Body %d taken off", g_edit.pslot + 1);
+            shapesChanged();
+        } else logf("editor: %s's body closed", whoName(g_edit.who));
+        g_edit.on = false, g_edit.preview = false, g_edit.pslot = -1, g_skinAt = 0, ++cfit::g_version;
+    }
     saveNow();
 }
 // One of the pages is in view. False: there is no body to change.
 bool editBeat(int set) {
     const int w = g_pagesWho;
-    if (w < 0 || w != g_pedWho || !bodyOf(set, w).s.ok) return false;
-    if (g_edit.on && g_edit.set != set) editEnd();
+    if (w < 0 || w != g_pedWho || (set != CURSET && !bodyOf(set, w).s.ok)) return false;  // VP-CURB: the current body may be empty — it is shaped from what is worn, or from scratch
+    if (g_edit.on && (g_edit.preview || g_edit.set != set)) editEnd();  // VP-PRESET: a slot's preview ends into an editor like any other session
     if (!g_edit.on || g_edit.who != w) {
-        g_edit.was = bodyOf(set, w).v;
-        g_edit.on = true, g_edit.who = w, g_edit.set = set, g_skinAt = 0;
+        g_edit.was = bodyOf(set, w).v, g_edit.wasS = bodyOf(set, w).s;
+        g_edit.on = true, g_edit.preview = false, g_edit.pslot = -1, g_edit.who = w, g_edit.set = set, g_skinAt = 0;
         logf("editor: %s's %s opened", whoName(w), kSetName[set]);
         ++cfit::g_version;
         fillSliders();
@@ -6611,6 +6700,7 @@ void txtBody(void* u, char* o, uint32_t n) {
     const int set = slotIn(u);
     if (!editBeat(set)) snprintf(o, n, g_pagesWho < 0 ? "play as Jason or Lucia" : "none: defaults missing");
     else if (!g_enabled) snprintf(o, n, "none: Enabled is off");
+    else if (set == CURSET) snprintf(o, n, "%s, the current body%s", whoName(g_edit.who), g_holdBody ? ", held" : "");  // VP-CURB
     else if (set != MUSCLE) snprintf(o, n, "%s at %s", whoName(g_edit.who), stageText(set == LEAN ? kLowest : kStages - 1).c_str());
     else snprintf(o, n, "%s, muscles at Max on %s", whoName(g_edit.who), shownStage(g_edit.who) < 0 ? "the fat now" : kStageName[shownStage(g_edit.who)]);
 }
@@ -6669,14 +6759,51 @@ void onPasteBody(void* u) {
     fillSliders();
     notifyf("Pasted from the clipboard: %s's %s", whoName(g_edit.who), kSetName[set]);
 }
+// VP-CURB: Start From Current Body — the body worn now, as percentages over the character's own: the closest ones. What we hold
+// goes as it is; the stuffed belly's fullness is taken back out of it, so eating is not counted twice when it is added on top again.
+void onCaptureBody(void* u) {
+    if (!editBeat(slotIn(u))) return;
+    const int w = g_edit.who;
+    Vec worn;  // what is on the ped: what we hold, else the game's own
+    for (auto& kv : g_main.own) worn[kv.first] = kv.second;
+    for (auto& kv : g_main.written) worn[kv.first] = kv.second;
+    if (worn.empty()) return notifyf("The body is not worn yet — try again in a moment");
+    const float full = stuffShown(w);
+    const Vec base = baseVec(w);
+    Vals to;
+    for (const Control& c : kControls) {
+        if (!base.count(c.more)) continue;  // the character has no such control
+        const auto m = worn.find(c.more);
+        if (m == worn.end()) continue;
+        const std::string key = std::string("body.") + c.key;
+        float wMore = m->second;
+        for (int i = 0; i < kStuffN; ++i)  // the stuffed belly's share of it, taken back out
+            if (key == kStuffKeys[i]) wMore -= valOf(g_stuff[w], key) * 0.01f * full;
+        const float b = base.at(c.more);
+        float x = (wMore - b) * 100.f;
+        if (c.less && wMore <= b + 1e-4f) {  // a two-sided control: what is over the more side, else what is over the less side
+            const auto l = worn.find(c.less);
+            const float bl = baseOf(w, c.less);
+            x = l != worn.end() && l->second > bl + 1e-4f ? -(l->second - bl) * 100.f : 0.f;
+        }
+        int lo, hi;
+        controlRange(w, c, lo, hi);
+        to[key] = float(std::lround(std::min(float(hi), std::max(float(lo), x))));
+    }
+    bodyOf(CURSET, w).v = to;
+    changed();
+    fillSliders();
+    notifyf("Started from %s's body as it is worn", whoName(w));
+}
+void onHoldBody(void*, int on) { g_holdBody = on != 0; }  // VP-CURB: the Body tab's toggle; what it wears is checked by curWorn
 // The pages of sliders: which a character has and how far each goes is their own.
 void makeParts(int who, int set) {
     void* c = C();
-    const bool mus = set == MUSCLE, lean = set == LEAN;
+    const bool mus = set == MUSCLE, lean = set == LEAN, cur = set == CURSET;  // VP-CURB
     KeroMenu* const pages = g_partPage[set];
     void* const which = reinterpret_cast<void*>(intptr_t(set));
     for (int i = 0; i < kParts; ++i) g_api->menu_clear(c, pages[i]);
-    g_api->menu_clear(c, g_defaultsPage[set]);
+    if (!cur) g_api->menu_clear(c, g_defaultsPage[set]);  // VP-CURB: the current body has no Load Preset page of ready-made ones
     g_defaults[set].clear();
     if (who < 0) return;
     for (int i = 0; i < kParts; i += 2) g_api->add_info(c, pages[i], "Body Shown", "The body you are changing. It is saved when you go back.", txtBody, which);
@@ -6731,20 +6858,22 @@ void makeParts(int who, int set) {
         whole(7, "fit.arm_gap_no_muscle", "Arm Gap Without Muscle", "The same at muscle Level 1. -11: never pushed. Both need Arms Avoid Hips on.", int(kGapOff), 15, 1, "%d cm");
     }
     // HW-BOUNCE: the bounce of the body at Max, on the stages above the game's Max; the muscles add to the belly's alone
-    if (!mus) {
-        whole(7, "physics.breast", "Breast Bounce", "How much the breasts swing as the body moves, on top of the game's own motion. 0: the game's own. The body at Max's, on the stages above the game's Max.", 0, int(kBellyMax), 1, "%d%%");
-        whole(7, "physics.butt", "Butt Bounce", "The same for the butt. 0: the game's own. The body at Max's, on the stages above the game's Max.", 0, int(kBellyMax), 1, "%d%%");
+    if (!mus) {  // VP-CURB: the current body's own words for what it shapes
+        whole(7, "physics.breast", "Breast Bounce", cur ? "How much the breasts swing as the body moves, on top of the game's own motion. 0: the game's own. What the current body is shaped with, worn while Hold Body is on." : "How much the breasts swing as the body moves, on top of the game's own motion. 0: the game's own. The body at Max's, on the stages above the game's Max.", 0, int(kBellyMax), 1, "%d%%");
+        whole(7, "physics.butt", "Butt Bounce", cur ? "The same for the butt. 0: the game's own. What the current body is shaped with, worn while Hold Body is on." : "The same for the butt. 0: the game's own. The body at Max's, on the stages above the game's Max.", 0, int(kBellyMax), 1, "%d%%");
     }
     whole(7, "physics.belly", "Belly Swing", mus ? "On top of the fat's. Needs Clothes Fit and Belly Physics on." : "How far the belly swings. Needs Clothes Fit and Belly Physics on.", 0, int(kBellyMax), 1, "%d%%");
     whole(7, "physics.belly_soft", mus ? "Belly Softness" : "Bounce Softness", mus ? "Higher: slower and softer. Only used at the game's own fat levels." : "Higher: slower and softer. For the breast's, butt's and belly's swing.", 0, 100, 1, "%d%%");
     whole(7, "physics.belly_rest", mus ? "Belly Settling" : "Bounce Settling", mus ? "Higher: it swings on for longer. Only used at the game's own fat levels." : "Higher: it swings on for longer. For the breast's, butt's and belly's swing.", 0, 100, 1, "%d%%");
     whole(7, "stats.weight", mus ? "Weight Added" : "Weight", mus ? "Pounds the muscles at Max add to the pause menu's weight; the levels between add their share." : "The weight the pause menu shows, in pounds. 0: the game's own number.", 0, mus ? 200 : 600, 1, "%d lb");
     }
-    g_api->add_info(c, g_defaultsPage[set], "Body Shown", "Loading one replaces every slider. Undo Changes takes it back.", txtBody, which);
-    g_defaults[set] = listDefaults(who, set);
-    for (size_t i = 0; i < g_defaults[set].size(); ++i)
-        g_api->add_action(c, g_defaultsPage[set], g_defaults[set][i].name.c_str(), mus ? "Makes these the muscles at Max." : lean ? "Makes this the body at Min." : "Makes this the body at Max.", onLoadDefault,
-                          reinterpret_cast<void*>(intptr_t(set * 1000 + int(i))));
+    if (!cur) {  // VP-CURB: the current body has no Load Preset page of ready-made ones
+        g_api->add_info(c, g_defaultsPage[set], "Body Shown", "Loading one replaces every slider. Undo Changes takes it back.", txtBody, which);
+        g_defaults[set] = listDefaults(who, set);
+        for (size_t i = 0; i < g_defaults[set].size(); ++i)
+            g_api->add_action(c, g_defaultsPage[set], g_defaults[set][i].name.c_str(), mus ? "Makes these the muscles at Max." : lean ? "Makes this the body at Min." : "Makes this the body at Max.", onLoadDefault,
+                              reinterpret_cast<void*>(intptr_t(set * 1000 + int(i))));
+    }
 }
 void txtSkin(void*, char* o, uint32_t n);
 void makePages(void* c, KeroMenu page) {
@@ -6782,6 +6911,23 @@ void makePages(void* c, KeroMenu page) {
         }
         for (int k = 0; k < kParts; k += 2) g_bodyRows.push_back(g_api->add_link(c, top, partPageName(k), "", g_partPage[set][k]));
     }
+    // VP-CURB: Edit Current Body — the body worn now, shaped from what it is or from scratch; Hold Body keeps it through the night's changes
+    {
+        void* const which = reinterpret_cast<void*>(intptr_t(CURSET));
+        const KeroMenu top = g_bodyPage[CURSET] = g_api->menu_create(c, "Vice Physique Current Body");
+        g_api->add_link(c, page, "Edit Current Body", "Shape the body you wear now — from what it is, or from scratch. Hold Body keeps it through sleep and the night's changes, while the Fitness app goes on underneath.", top);
+        const KeroItem hb = g_api->add_toggle(c, page, "Hold Body", "On: the body shaped in Edit Current Body is what is worn — sleep and the night's changes do not alter it. Off: the body follows the stages as always.", 0, onHoldBody, nullptr);
+        g_api->item_set_saved(c, hb, 1);
+        for (int i = 0; i < kParts; ++i)
+            g_partPage[CURSET][i] = i % 2 ? g_partPage[CURSET][i - 1]
+                                 : g_api->menu_create(c, (std::string("Current Body: ") + partPageName(i)).c_str());
+        g_api->add_info(c, top, "Body Shown", "While you are here, the character you play wears the current body you shape. It is saved when you go back.", txtBody, which);
+        g_api->add_action(c, top, "Start From Current Body", "Makes this body what is worn now: the closest percentages over the character's own. The stuffed belly's fullness is left out of it. Undo Changes takes it back.", onCaptureBody, which);
+        g_api->add_action(c, top, "Undo Changes", "Back to how this body was when you opened this page.", onUndo, which);
+        g_api->add_action(c, top, "Copy Body", "Puts this body's text on the Windows clipboard, the same text its file holds, to paste and share it. Paste Body takes one back.", onCopyBody, which);
+        g_api->add_action(c, top, "Paste Body", "Takes the text on the Windows clipboard and makes it this body. Only the rows of the character you play are taken; the rest is left alone. Undo Changes puts this body back.", onPasteBody, which);
+        for (int k = 0; k < kParts; k += 2) g_api->add_link(c, top, partPageName(k), "", g_partPage[CURSET][k]);
+    }
     g_pagesWho = -2, g_edit = Edit{};
 }
 // Every tick: whose pages they are, whether one is still open, and the saving.
@@ -6796,20 +6942,21 @@ void editTick(int who) {
         g_sliders.push_back({"skin.fat_from", g_skinRow[2], true, MUSCLE, 5});
         g_sliders.push_back({"skin.fat_map2", g_skinRow[3], true, MUSCLE, 0});
         g_sliders.push_back({"skin.fat_from2", g_skinRow[4], true, MUSCLE, 5});
-        for (int set : {FAT, MUSCLE, LEAN}) makeParts(who, set);
+        for (int set : {int(FAT), int(MUSCLE), int(LEAN), CURSET}) makeParts(who, set);  // VP-CURB: the current body's pages too
         for (KeroItem i : g_bodyRows) g_api->item_set_visible(C(), i, who >= 0 && g_body[who].s.ok ? 1 : 0);
     }
     if (g_edit.on && g_now - g_edit.beat > ((g_api->get_state(C()) & KEROSENE_STATE_MENU_OPEN) ? 1.0 : 0.3)) editEnd();
-    if ((g_bodyDirty[0] || g_bodyDirty[1] || g_muscleDirty[0] || g_muscleDirty[1] || g_leanDirty[0] || g_leanDirty[1]) && g_now >= g_bodySaveAt) saveNow();
+    if ((g_bodyDirty[0] || g_bodyDirty[1] || g_muscleDirty[0] || g_muscleDirty[1] || g_leanDirty[0] || g_leanDirty[1] || g_curDirty[0] || g_curDirty[1]) && g_now >= g_bodySaveAt) saveNow();  // VP-CURB
 }
 // ---- Edit Stuffed Belly ----
-KeroItem g_stuffRow[kStuffN + 1] = {};
+KeroItem g_stuffRow[kStuffN + 2] = {};  // VP-BELLY: one past Hours To Digest for Food Fullness
 double g_stuffBeat = -10, g_stuffSaveAt = 0;
 int g_stuffWho = -2;  // whose values the rows show
 bool g_stuffDirty = false;
 void loadStuffed() {
     auto kv = readIni(g_dir + "stuffed.ini");
     if (kv.count("hours")) g_stuffHours = std::max(1.f, std::min(24.f, strtof(kv["hours"].c_str(), nullptr)));
+    if (kv.count("bite")) g_bitePct = int(std::max(0.f, std::min(40.f, strtof(kv["bite"].c_str(), nullptr))));  // VP-BELLY: one bite's share of the belly, percent (an old "fullness" key is ignored, dropped at the next save)
     for (int w = 0; w < 2; ++w) {
         g_stuff[w].clear();
         for (int i = 0; i < kStuffN; ++i) {
@@ -6824,6 +6971,7 @@ void saveStuffed() {
     std::ofstream f(g_dir + "stuffed.ini", std::ios::trunc);
     if (!f) return;
     f << "# Vice Physique: the belly when it is full, on top of the body, percent. Written by Edit Stuffed Belly in the addon's menu.\r\n# hours: the game's, from full to empty.\r\nhours=" << g_stuffHours << "\r\n";
+    f << "bite=" << g_bitePct << "\r\n";  // VP-BELLY: what one bite fills, percent
     for (int w = 0; w < 2; ++w) for (const char* k : kStuffKeys) f << whoKey(w) << "." << k << "=" << valOf(g_stuff[w], k) << "\r\n";
     g_stuffDirty = false;
 }
@@ -6833,6 +6981,7 @@ void fillStuffed() {
     g_filling = true;
     for (int i = 0; i < kStuffN; ++i) g_api->item_set_int(C(), g_stuffRow[i], int(std::lround(valOf(g_stuff[g_stuffWho], kStuffKeys[i]))));
     g_api->item_set_int(C(), g_stuffRow[kStuffN], int(std::lround(g_stuffHours)));
+    g_api->item_set_int(C(), g_stuffRow[kStuffN + 1], g_bitePct);  // VP-BELLY
     g_filling = false;
 }
 void txtStuffed(void*, char* o, uint32_t n) {  // asked for while the page is in view: then the belly is shown full
@@ -6847,8 +6996,9 @@ void txtFull(void*, char* o, uint32_t n) {
 }
 void onStuffSlide(void* u, int32_t v) {
     const int i = slotIn(u);
-    if (g_filling || i < 0 || i > kStuffN) return;
+    if (g_filling || i < 0 || i > kStuffN + 1) return;  // VP-BELLY: Food Fullness sits one past Hours To Digest
     if (i == kStuffN) g_stuffHours = float(std::max(1, std::min(24, int(v))));
+    else if (i == kStuffN + 1) g_bitePct = std::max(0, std::min(40, int(v)));  // VP-BELLY
     else if (g_stuffWho >= 0) g_stuff[g_stuffWho][kStuffKeys[i]] = float(v);
     stuffChanged();
 }
@@ -6869,15 +7019,236 @@ void stuffPageTick() {
 }
 void makeStuffedPage(void* c, KeroMenu page) {
     const KeroMenu m = g_api->menu_create(c, "Vice Physique Stuffed Belly");
-    g_api->add_link(c, page, "Edit Stuffed Belly", "How the belly looks when it is full, how long that lasts, and filling it by hand.", m);
+    g_api->add_link(c, page, "Edit Stuffed Belly", "How the belly looks when it is full, what fills it and for how long, and filling it by hand.", m);
     g_api->add_info(c, m, "Belly Shown", "While you are here, the character you play has a full belly. The sliders come on top of the body there is, so it fits every fat and muscle level.", txtStuffed, nullptr);
     static const struct { const char *name, *desc; int lo; } k[kStuffN] = {{"Belly Fat", "The whole belly bigger.", -100}, {"Belly Roundness", "Rounder and further out in the middle.", 0}, {"Love Handles", "The sides of the waist.", -100}};
     for (int i = 0; i < kStuffN; ++i) g_stuffRow[i] = g_api->add_int(c, m, k[i].name, k[i].desc, 0, k[i].lo, 200, 1, "%d%%", onStuffSlide, reinterpret_cast<void*>(intptr_t(i)));
     g_api->add_action(c, m, "Default Shape", "The three sliders back to how they came with the mod.", onStuffDefault, nullptr);
     g_stuffRow[kStuffN] = g_api->add_int(c, m, "Hours To Digest", "How many hours of the game's time it takes from full to empty. For both characters.", 8, 1, 24, 1, "%d h", onStuffSlide, reinterpret_cast<void*>(intptr_t(kStuffN)));
+    g_stuffRow[kStuffN + 1] = g_api->add_int(c, m, "Fullness Per Bite", "One bite or drink fills the belly by this much. The mod's own is 25%: four bites fill you up. Bigger items fill in proportion — a chocolate bar counts as two protein shakes. For both characters.", 25, 0, 40, 1, "%d%%", onStuffSlide, reinterpret_cast<void*>(intptr_t(kStuffN + 1)));  // VP-BELLY
     g_api->add_info(c, m, "Full Now", "How full the belly of the character you play really is: seen once you leave this page.", txtFull, nullptr);
     g_api->add_action(c, m, "Fill Up +25%", "As after a meal, without eating. Calories stay as they are.", onStuffFill, reinterpret_cast<void*>(intptr_t(1)));
     g_api->add_action(c, m, "Empty", "Nothing in the belly any more.", onStuffFill, nullptr);
+}
+// ---- VP-SEE: the menu panel turns see-through while the menu is open ----
+// The view was tried first (VP-CAM): VI_SET_CAMERA_ZOOM_AMOUNT — ViceHook takes the id, the getter gives the
+// expected 0.0, but the setter refuses to go out past the normal view (Vise's log: "the view was at 0.000, going
+// -0.025 while the menu is open", and nothing in the view changed), so the view stays the game's and the panel
+// itself turns translucent instead: the host renderer (kero_menu.cpp) scales the panel's, title bar's and footer's
+// alpha by menu::g_seeThrough, which the slider below holds. 0: the panel as it has always been.
+void onSeeThrough(void*, int32_t v) { menu::g_seeThrough = float(std::max(0, std::min(100, int(v)))); }
+
+// ---- VP-PRESET: custom bodies in twelve numbered slots ----
+// The user's ask, v2: "body 1 body 2 etc then when you click on it you can preview it and have all the set
+// options there too. next to the slot i want it to save if used or empty too", and to delete a saved body from
+// its page. Twelve slots — the host shim's page cap (kMaxMenus, 48) leaves room: the menu uses 39 pages
+// (27 for the tabs, the three editors and the testing pages, and these twelve). Each slot is one file,
+// presets\custom\body1.ini to body12.ini: the rows its own file would hold, plus name=, who= and
+// set=. A slot holds one character's rows, as a body file does: to set or wear it for the other, play as them.
+// v1's auto-named files move into the first free slot at load, newest first. Opening a slot's page previews
+// it: the character you play wears that body while the page is open — the editors' stage forcing, through
+// g_edit — and going back takes it off again, nothing saved over it. The page's buttons set it for good, save
+// a new body over it or delete it. The root's slot rows say Used or Empty beside the number (a link's right
+// side is its ">" always, so the state is in the label, rebuilt after every save or delete).
+constexpr int kPresetSlots = 12;
+struct Preset { std::string name, file, stamp; int who = -1, set = 0; Vals v; };  // who < 0: the slot is empty
+Preset g_presets[kPresetSlots];
+KeroMenu g_presetsPage = 0, g_presetSlot[kPresetSlots] = {};
+KeroItem g_presetSet[kPresetSlots][SETS] = {}, g_presetSave[kPresetSlots][SETS] = {};
+KeroItem g_presetDel[kPresetSlots] = {};
+std::string presetsDir() { return g_dir + "presets\\custom\\"; }
+const char* const kPresetTag[SETS] = {"fat", "muscle", "min"};
+const char* const kPresetName[SETS] = {"Max Fat", "Max Muscle", "Min Fat"};
+const char* const kPresetWhere[SETS] = {"the body at Max", "the muscles at Max", "the body at Min"};
+void makePresetsPage();
+void loadPresets() {
+    for (int i = 0; i < kPresetSlots; ++i) g_presets[i] = Preset{};
+    std::vector<Preset> loose;  // v1's auto-named files: they move into the first free slot
+    WIN32_FIND_DATAA fd{};
+    const HANDLE h = FindFirstFileA((presetsDir() + "*.ini").c_str(), &fd);
+    if (h != INVALID_HANDLE_VALUE) {
+        do {
+            if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+            const auto kv = readIni(presetsDir() + fd.cFileName);
+            Preset p;
+            p.file = presetsDir() + fd.cFileName;
+            const auto w = kv.find("who"), s = kv.find("set"), n = kv.find("name");
+            if (w == kv.end() || s == kv.end()) continue;  // not one of ours
+            p.who = strcmp(w->second.c_str(), "lucia") == 0 ? LUCIA : JASON;
+            p.set = strcmp(s->second.c_str(), "muscle") == 0 ? MUSCLE : strcmp(s->second.c_str(), "min") == 0 ? LEAN : FAT;
+            p.name = n != kv.end() ? n->second : fd.cFileName;
+            if (p.name.size() > 60) p.name.resize(60);
+            std::string base = fd.cFileName;
+            base = base.substr(0, base.rfind('.'));
+            const size_t u = base.rfind('_');
+            p.stamp = u == std::string::npos ? std::string() : base.substr(u + 1);  // the file's own time, to sort by
+            p.v = readVals(kv, p.who, p.set != FAT);  // as the body files are read: muscles' and Min's go below 0
+            if (p.v.empty()) continue;  // no rows of theirs: nothing to set
+            int at = -1;  // body1.ini to body12.ini: that slot's file (one or two digits after "body")
+            if (base.size() > 4 && base.size() <= 6 && base.compare(0, 4, "body") == 0) {
+                bool digits = true;
+                for (size_t i = 4; i < base.size(); ++i) if (base[i] < '0' || base[i] > '9') digits = false;
+                const int n = digits ? atoi(base.c_str() + 4) : 0;
+                if (digits && n >= 1 && n <= kPresetSlots) at = n - 1;
+            }
+            if (at >= 0) {
+                if (g_presets[at].who < 0) g_presets[at] = p;
+            } else loose.push_back(p);
+        } while (FindNextFileA(h, &fd));
+        FindClose(h);
+    }
+    std::sort(loose.begin(), loose.end(),
+              [](const Preset& a, const Preset& b) { return a.stamp > b.stamp || (a.stamp == b.stamp && a.file > b.file); });  // newest first
+    bool said = false;
+    for (const Preset& p : loose) {
+        int at = -1;
+        for (int i = 0; i < kPresetSlots; ++i) if (g_presets[i].who < 0) { at = i; break; }
+        if (at < 0) {
+            if (!said) said = true, logf("preset files left in place: the %d slots are all full", kPresetSlots);
+            continue;
+        }
+        const std::string to = presetsDir() + "body" + std::to_string(at + 1) + ".ini";
+        if (MoveFileExA(p.file.c_str(), to.c_str(), 0)) {
+            logf("preset moved into Body %d: %s", at + 1, p.name.c_str());
+            g_presets[at] = p, g_presets[at].file = to;
+        } else logf("preset could not be moved into Body %d: %s", at + 1, p.name.c_str());
+    }
+}
+// VP-PRESET v2: the preview. While a slot's page is open the character you play wears its body — the editors'
+// stage forcing, through g_edit (shownStage/shownOurs/shownLevel read it) — and going back takes it off again:
+// the body as it was, nothing saved over it. presetBeat is asked every frame the page is drawn (its info row's
+// textf, as the editors' "Body Shown" is): it starts the preview and keeps its beat alive. A body set from the
+// page ends it (g_pprevDone: no preview over what was just set, until the page is left and opened again).
+double g_pprevAt = -10;  // the last frame a slot page was drawn
+int g_pprevSlot = -1;
+bool g_pprevDone = false;
+void presetBeat(int slot) {
+    const bool fresh = g_pprevSlot != slot || g_now - g_pprevAt > 0.5;  // another slot, or the page was left a while: a new visit
+    g_pprevAt = g_now, g_pprevSlot = slot;
+    if (fresh) g_pprevDone = false;
+    if (g_edit.preview && g_edit.pslot == slot) {  // this slot's preview is on: the beat keeps it alive
+        g_edit.beat = g_now;
+        return;
+    }
+    if (g_pprevDone) return;
+    if (g_edit.on) editEnd();  // an editor session, or another slot's preview, ends first
+    if (slot < 0 || slot >= kPresetSlots || g_presets[slot].who < 0) return;
+    const int w = g_pedWho;
+    if (w < 0) return;
+    const Preset& p = g_presets[slot];
+    if (p.who != w) return;  // the other character's body: nothing of theirs to wear
+    Body& b = bodyOf(p.set, w);
+    g_edit.was = b.v, g_edit.wasS = b.s;
+    b.v = p.v, b.s = compile(p.v, w);
+    g_edit.on = true, g_edit.preview = true, g_edit.pslot = slot, g_edit.who = w, g_edit.set = p.set, g_edit.beat = g_now, g_skinAt = 0;
+    shapesChanged();
+    logf("preset preview: Body %d on %s", slot + 1, whoName(w));
+}
+void txtPreset(void* u, char* o, uint32_t n) {
+    const int slot = slotIn(u);
+    presetBeat(slot);
+    if (slot < 0 || slot >= kPresetSlots || g_presets[slot].who < 0) snprintf(o, n, "empty");
+    else snprintf(o, n, g_edit.preview && g_edit.pslot == slot ? "%s, %s — worn now" : "%s, %s", whoName(g_presets[slot].who), kPresetName[g_presets[slot].set]);
+}
+void onPresetSave(void* u) {
+    const int set = slotIn(u) % 4, at = slotIn(u) / 4;  // the editor's body and the slot
+    if (at < 0 || at >= kPresetSlots || set < 0 || set >= SETS) return;
+    const int w = menuWho();
+    if (w < 0) return notifyf("Play as Jason or Lucia first");
+    const Vals& v = bodyOf(set, w).v;
+    if (v.empty()) return notifyf("There is no %s to save yet", kPresetName[set]);
+    const int had = g_presets[at].who;  // who the slot held, if anyone: the notice below
+    char disp[24];
+    const time_t t = time(nullptr);
+    tm lt{};
+    localtime_s(&lt, &t);
+    strftime(disp, sizeof disp, "%b %d %H:%M", &lt);
+    const std::string name = std::string(whoName(w)) + " - " + kPresetName[set] + ", " + disp;
+    const std::string to = presetsDir() + "body" + std::to_string(at + 1) + ".ini";
+    CreateDirectoryA(presetsDir().c_str(), nullptr);  // the folders come with it
+    std::ofstream f(to, std::ios::binary | std::ios::trunc);
+    f << "# Vice Physique: a custom body, saved from the Presets tab.\r\nname=" << name << "\r\nwho=" << whoKey(w) << "\r\nset=" << kPresetTag[set] << "\r\n" << bodyText(w, v, set);
+    f.close();
+    if (!f.good()) return notifyf("Body %d could not be saved", at + 1);
+    logf("preset saved: Body %d, %s", at + 1, name.c_str());
+    if (g_edit.preview && g_edit.pslot == at) editEnd();  // the preview comes off; the next frame wears the new one
+    loadPresets(), makePresetsPage();
+    if (had >= 0 && had != w) notifyf("Body %d: %s's body replaced with %s's", at + 1, whoName(had), whoName(w));
+    else notifyf("Saved to Body %d: %s's %s", at + 1, whoName(w), kPresetName[set]);
+}
+void onPresetUse(void* u) {
+    const int set = slotIn(u) % 4, at = slotIn(u) / 4;  // the target and the slot
+    if (at < 0 || at >= kPresetSlots || set < 0 || set >= SETS) return;
+    const Preset& p = g_presets[at];
+    if (p.who < 0) return;
+    const int w = menuWho();
+    if (w < 0) return notifyf("Play as Jason or Lucia first");
+    if (p.who != w) return notifyf("This body is %s's: play as %s to set it", whoName(p.who), whoName(p.who));
+    if (g_edit.preview) {  // the preview comes off before the body goes on for good
+        editEnd();
+        g_pprevDone = true;  // and no preview over it again while the page stays open
+    }
+    Body& b = bodyOf(set, w);
+    b.v = p.v, b.s = compile(b.v, w);
+    if (!dirtyOf(set, w)) dirtyOf(set, w) = true, g_bodySaveAt = g_now + 5.0;  // saved with the others, as an editor's change is
+    shapesChanged(), ++cfit::g_version, g_skinAt = 0;
+    if (g_edit.on && g_edit.who == w && g_edit.set == set) fillSliders();
+    logf("preset used: Body %d as %s's %s", at + 1, whoName(w), kPresetWhere[set]);
+    notifyf("%s: %s is now the saved body", whoName(w), kPresetWhere[set]);
+}
+void onPresetDelete(void* u) {
+    const int at = slotIn(u);
+    if (at < 0 || at >= kPresetSlots || g_presets[at].who < 0) return;
+    const std::string name = g_presets[at].name, file = g_presets[at].file;
+    if (g_edit.preview && g_edit.pslot == at) editEnd();  // the previewed body comes off with it
+    DeleteFileA(file.c_str());
+    logf("preset deleted: Body %d (%s)", at + 1, name.c_str());
+    loadPresets(), makePresetsPage();
+    notifyf("Body %d: deleted", at + 1);
+}
+void presetVis() {
+    for (int s = 0; s < kPresetSlots; ++s) {
+        const int used = g_presets[s].who >= 0;
+        for (int i = 0; i < SETS; ++i) {
+            g_api->item_set_visible(C(), g_presetSet[s][i], used);
+            g_api->item_set_visible(C(), g_presetSave[s][i], 1);
+        }
+        g_api->item_set_visible(C(), g_presetDel[s], used);
+    }
+}
+void makePresetSlots(void* c) {
+    static const char* const kUseName[SETS] = {"Set as Max Fat", "Set as Max Muscle", "Set as Min Fat"};
+    static const char* const kUse[SETS] = {"Makes this the body at Max for the character you play. It is saved with the others, as an editor's change is.",
+                                           "Makes this the muscles at Max for the character you play. It is saved with the others, as an editor's change is.",
+                                           "Makes this the body at Min for the character you play. It is saved with the others, as an editor's change is."};
+    static const char* const kSaveName[SETS] = {"Save Max Fat Body", "Save Max Muscle Body", "Save Min Fat Body"};
+    static const char* const kSave[SETS] = {"Puts the body at Max you have now in this slot. If the slot holds a body, it takes its place.",
+                                            "Puts the muscles at Max you have now in this slot. If the slot holds a body, it takes its place.",
+                                            "Puts the body at Min you have now in this slot. If the slot holds a body, it takes its place."};
+    for (int s = 0; s < kPresetSlots; ++s) {
+        const KeroMenu m = g_presetSlot[s] = g_api->menu_create(c, (std::string("Body ") + std::to_string(s + 1)).c_str());
+        if (!m) continue;  // if the page cap were ever hit, a 0 would leave the root's link dead
+        void* u = reinterpret_cast<void*>(intptr_t(s));
+        g_api->add_info(c, m, "Saved Body", "Whose body it is and which of the three it came from. While this page is open the character you play wears it, if it is theirs; going back takes it off again.", txtPreset, u);
+        for (int i = 0; i < SETS; ++i) g_presetSet[s][i] = g_api->add_action(c, m, kUseName[i], kUse[i], onPresetUse, reinterpret_cast<void*>(intptr_t(s * 4 + i)));
+        g_presetDel[s] = g_api->add_action(c, m, "Delete", "Takes the body out of this slot for good. The slot is empty after.", onPresetDelete, u);
+        for (int i = 0; i < SETS; ++i) g_presetSave[s][i] = g_api->add_action(c, m, kSaveName[i], kSave[i], onPresetSave, reinterpret_cast<void*>(intptr_t(s * 4 + i)));
+    }
+}
+void makePresetsPage() {
+    void* c = C();
+    g_api->menu_clear(c, g_presetsPage);
+    g_api->add_info(c, g_presetsPage, "Custom Bodies", "Bodies you saved from the editors, in twelve numbered slots. Open a slot to wear its body, set it as Max Fat, Max Muscle or Min Fat, save a new one over it or delete it. A slot holds one character's body: play as them to use it.", nullptr, nullptr);
+    for (int s = 0; s < kPresetSlots; ++s) {
+        const bool used = g_presets[s].who >= 0;
+        char label[48];
+        snprintf(label, sizeof label, used ? "Body %d — Used" : "Body %d — Empty", s + 1);
+        g_api->add_link(c, g_presetsPage, label,
+                        used ? "Open it to wear the body, set it as one of the three, save a new one over it or delete it."
+                             : "Empty: open it to put one of the bodies you have now in this slot.",
+                        g_presetSlot[s]);
+    }
+    presetVis();  // the slots' rows follow the bodies in them
 }
 void onPreviewStage(void*, int32_t v) { g_previewStage = stageOrder(std::max(0, std::min(kAllStages - 1, v))), g_skinAt = 0; }
 void onPreviewMuscle(void*, int32_t v) { g_previewMuscle = v != 0, g_skinAt = 0, ++cfit::g_version; }
@@ -6942,16 +7313,13 @@ DWORD cleanUp() {
     if (g_gameState > 0 && !g_fault && GetCurrentThreadId() == g_tickThread) face::tick(true);
     face::remove();
     if (g_dirty) saveState();
+    if (g_loadedSlot >= 0) keepStages(g_loadedSlot);  // VP-SAVE: the slot's stages, at the very end
     if (cfit::g_fitsDirty) cfit::saveFits();
     saveNow();
     if (g_stuffDirty) saveStuffed();
     g_hookTried = g_attrTried = false;
     return GetTickCount() - t0;
 }
-
-// HW-FORK: the version Vice Physique reports; the feature base is upstream Heavy Weight 1.3.4 (see
-// CHANGELOG.md). One source for the addon info and the start log, so the two never disagree.
-constexpr const char* kForkVersion = "1.0.0";
 
 }  // namespace
 
@@ -6978,6 +7346,7 @@ KEROSENE_EXPORT int32_t KEROSENE_CALL kerosene_addon_init(const KeroseneApiV1* a
     loadState();
     loadSlots();
     cfit::loadFits();
+    loadPresets();  // VP-PRESET
 
     const KeroMenu page = api->menu_create(c, "Vice Physique");
     const KeroMenu tools = api->menu_create(c, "Vice Physique Stages");  // HW-MENU: its own tab
@@ -6986,7 +7355,7 @@ KEROSENE_EXPORT int32_t KEROSENE_CALL kerosene_addon_init(const KeroseneApiV1* a
     api->add_info(c, page, "Fat", "The fat stage now (18 stages: Min, Low 1-4, Medium 1-3, Chubby 1-4, High 1-5, Max), then the game's own level and the stages added to it.",
                   txtStage, nullptr);
     api->add_info(c, page, "Muscles", "The muscle level now (Level 1 to 10, 11 for Lucia after a story mission), then the game's own level and the levels added to it.", txtMuscle, nullptr);
-    api->add_info(c, page, "Save", "The save slot loaded: stages are kept per slot when the game saves.", txtSlot, nullptr);
+
     api->add_info(c, page, "Game Record", "The fitness script's own record of each character (found in the background): its fat level and the "
                   "change it will make tonight. At Max a day with a calorie surplus adds a stage, at Low one with a deficit takes one; the game stays where it is.", txtLive, nullptr);
     const KeroItem en = api->add_toggle(c, page, "Enabled", "Off: the game's own body.", 1, onEnabled, nullptr);
@@ -7004,11 +7373,16 @@ KEROSENE_EXPORT int32_t KEROSENE_CALL kerosene_addon_init(const KeroseneApiV1* a
     // HW-PACE: the knob for the mod's own day-by-day stage changes
     const KeroItem pace = api->add_int(c, page, "Stage Pace", "How many stages a night's change moves: at the game's Max a night with a calorie surplus adds them, at the game's Low one with a deficit takes them, and the levels the mod holds go the same pace. 1: one stage a night.", 1, 1, 4, 1, "%dx", onPace, nullptr);
     for (KeroItem i : {en, nm, cf, bp, hp, ul, sb, pace}) api->item_set_saved(c, i, 1);  // HW-BOUNCE: bp at the root again
+    // VP-SEE: the panel turns see-through while the menu is open, so the character stays in view beside it
+    const KeroItem st = api->add_int(c, page, "Menu See-Through", "How see-through the menu panel is while it is open, so the character stays in view beside it. 0: the panel as it always was.", 0, 0, 100, 5, "%d%%", onSeeThrough, nullptr);
+    api->item_set_saved(c, st, 1);  // VP-SEE
     makePages(c, body);         // HW-MENU: the editors live on the Body tab
     makeStuffedPage(c, body);   // HW-MENU: ditto
     g_api->add_info(c, body, "Current Skin Texture", "The skin detail (normal map) worn now. At the game's own level 5 the story's choice decides. Which one our stages get: Edit Max Muscles > Skin Detail Texture.", txtSkin, nullptr);
     g_api->add_action(c, body, "Reload Settings Files", "Reads garments.ini and the bodies (the folders presets and defaults) again, after a change by hand.", onReload, nullptr);
     const KeroMenu clothes = api->menu_create(c, "Vice Physique Clothes");  // HW-MENU: its own tab
+    g_presetsPage = api->menu_create(c, "Vice Physique Presets");
+    makePresetSlots(c), makePresetsPage();  // VP-PRESET v2: the five slot pages, then the root list
     g_api->add_info(c, clothes, "Clothes Fit Now", "How far clothes are moved off the body now (the furthest point), and the shoulder width added.", txtFit, nullptr);
     static const char* const kSlot[cfit::LAYERS] = {"Top, Dress or Skirt", "Bottoms", "Bra"};
     static const char* const kRows[cfit::LAYERS][5] = {{"Top", "Top Size", "Top Belly", "Belly Under Top", "Chest Under Top"},
