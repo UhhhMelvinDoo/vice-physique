@@ -10,6 +10,22 @@ The mod's code lives in `src/upstream/vice_physique.cpp`, with the changes from 
 inline — `// HW-BOUNCE`, `// HW-MENU`, `// HW-PACE`, `// HW-SHARE`, `// HW-STARTUP` — which are the
 internal changelog of where it diverges from 1.3.4.
 
+## 1.3.0 — 2027-01-01
+
+### Added
+
+- **Empty slot options on the Presets tab.** An empty Body slot now also offers **Save Current Body**
+  (puts the body you are shaping now into the slot) and three Load rows — **Load Current Max Fat Body**,
+  **Load Current Max Muscle Body**, **Load Current Min Fat Body** — which wear that current body on the
+  character while the slot page is open; the Save rows then commit it into the slot, and going back takes
+  it off again.
+
+### Fixed
+
+- **Copy Body / Paste Body between tabs.** Pasting into a tab whose body had never been shaped died
+  silently; it now works on every tab, and Copy says so when the body is empty instead of putting nothing
+  on the clipboard.
+
 ## 1.2.0 — 2027-01-01
 
 ### Added

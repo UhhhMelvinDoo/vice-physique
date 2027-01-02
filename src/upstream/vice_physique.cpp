@@ -6249,7 +6249,7 @@ void armsTick(Ped me, double dt) {
 
 // HW-FORK: the version Vice Physique reports; the feature base is upstream Heavy Weight 1.3.4 (see
 // CHANGELOG.md). One source for the addon info, the start log and the start notice, so they never disagree.
-constexpr const char* kForkVersion = "1.2.0";
+constexpr const char* kForkVersion = "1.3.0";
 
 void tick(void*, double dt) {
     g_tickThread = GetCurrentThreadId();
@@ -6681,10 +6681,11 @@ void editEnd() {
     }
     saveNow();
 }
-// One of the pages is in view. False: there is no body to change.
-bool editBeat(int set) {
+// One of the pages is in view. False: there is no body to change. force: the body may be unshaped yet — Copy and
+// Paste Body must work on a tab whose body has never been compiled (HW-SHARE: pasting into another tab used to die here, silently).
+bool editBeat(int set, bool force = false) {
     const int w = g_pagesWho;
-    if (w < 0 || w != g_pedWho || (set != CURSET && !bodyOf(set, w).s.ok)) return false;  // VP-CURB: the current body may be empty — it is shaped from what is worn, or from scratch
+    if (w < 0 || w != g_pedWho || (set != CURSET && !force && !bodyOf(set, w).s.ok)) return false;  // VP-CURB: the current body may be empty — it is shaped from what is worn, or from scratch
     if (g_edit.on && (g_edit.preview || g_edit.set != set)) editEnd();  // VP-PRESET: a slot's preview ends into an editor like any other session
     if (!g_edit.on || g_edit.who != w) {
         g_edit.was = bodyOf(set, w).v, g_edit.wasS = bodyOf(set, w).s;
@@ -6743,13 +6744,15 @@ void onLoadDefault(void* u) {
 // clipboard and makes it this body, the rows of another character (or of nothing) left out, as from a file.
 void onCopyBody(void* u) {
     const int set = slotIn(u);
-    if (!editBeat(set)) return;
-    if (clipPut(bodyText(g_edit.who, bodyOf(set, g_edit.who).v, set))) notifyf("Copied to the clipboard: %s's %s", whoName(g_edit.who), kSetName[set]);
+    if (!editBeat(set, true)) return;
+    const Vals& v = bodyOf(set, g_edit.who).v;
+    if (v.empty()) return notifyf("This body is empty — shape it first, then copy it");
+    if (clipPut(bodyText(g_edit.who, v, set))) notifyf("Copied to the clipboard: %s's %s", whoName(g_edit.who), kSetName[set]);
     else notifyf("Another program holds the clipboard: try again");
 }
 void onPasteBody(void* u) {
     const int set = slotIn(u);
-    if (!editBeat(set)) return;
+    if (!editBeat(set, true)) return;
     const std::string text = clipGet();
     if (text.empty()) return notifyf("The clipboard holds no text");
     const Vals v = readVals(parseIni(text), g_edit.who, set == MUSCLE);
@@ -7051,14 +7054,16 @@ void onSeeThrough(void*, int32_t v) { menu::g_seeThrough = float(std::max(0, std
 // a new body over it or delete it. The root's slot rows say Used or Empty beside the number (a link's right
 // side is its ">" always, so the state is in the label, rebuilt after every save or delete).
 constexpr int kPresetSlots = 12;
-struct Preset { std::string name, file, stamp; int who = -1, set = 0; Vals v; };  // who < 0: the slot is empty
+struct Preset { std::string name, file, stamp; int who = -1, set = 0; Vals v; bool loaded = false; };  // loaded: put in from a slot page's Load row, not yet written to a file
 Preset g_presets[kPresetSlots];
 KeroMenu g_presetsPage = 0, g_presetSlot[kPresetSlots] = {};
 KeroItem g_presetSet[kPresetSlots][SETS] = {}, g_presetSave[kPresetSlots][SETS] = {};
 KeroItem g_presetDel[kPresetSlots] = {};
+KeroItem g_presetCurSave[kPresetSlots] = {}, g_presetLoad[kPresetSlots][SETS] = {};  // the empty slot's own rows: save the current body, load the three current bodies to preview
 std::string presetsDir() { return g_dir + "presets\\custom\\"; }
 const char* const kPresetTag[SETS] = {"fat", "muscle", "min"};
 const char* const kPresetName[SETS] = {"Max Fat", "Max Muscle", "Min Fat"};
+const char* const kPresetNameAll[SETS + 1] = {"Max Fat", "Max Muscle", "Min Fat", "Current Body"};  // the fourth for the current body a slot may hold
 const char* const kPresetWhere[SETS] = {"the body at Max", "the muscles at Max", "the body at Min"};
 void makePresetsPage();
 void loadPresets() {
@@ -7075,7 +7080,7 @@ void loadPresets() {
             const auto w = kv.find("who"), s = kv.find("set"), n = kv.find("name");
             if (w == kv.end() || s == kv.end()) continue;  // not one of ours
             p.who = strcmp(w->second.c_str(), "lucia") == 0 ? LUCIA : JASON;
-            p.set = strcmp(s->second.c_str(), "muscle") == 0 ? MUSCLE : strcmp(s->second.c_str(), "min") == 0 ? LEAN : FAT;
+            p.set = strcmp(s->second.c_str(), "muscle") == 0 ? MUSCLE : strcmp(s->second.c_str(), "min") == 0 ? LEAN : strcmp(s->second.c_str(), "cur") == 0 ? CURSET : FAT;
             p.name = n != kv.end() ? n->second : fd.cFileName;
             if (p.name.size() > 60) p.name.resize(60);
             std::string base = fd.cFileName;
@@ -7148,14 +7153,16 @@ void txtPreset(void* u, char* o, uint32_t n) {
     const int slot = slotIn(u);
     presetBeat(slot);
     if (slot < 0 || slot >= kPresetSlots || g_presets[slot].who < 0) snprintf(o, n, "empty");
-    else snprintf(o, n, g_edit.preview && g_edit.pslot == slot ? "%s, %s — worn now" : "%s, %s", whoName(g_presets[slot].who), kPresetName[g_presets[slot].set]);
+    else snprintf(o, n, g_edit.preview && g_edit.pslot == slot ? "%s, %s — worn now" : "%s, %s", whoName(g_presets[slot].who), kPresetNameAll[g_presets[slot].set]);
 }
 void onPresetSave(void* u) {
     const int set = slotIn(u) % 4, at = slotIn(u) / 4;  // the editor's body and the slot
     if (at < 0 || at >= kPresetSlots || set < 0 || set >= SETS) return;
     const int w = menuWho();
     if (w < 0) return notifyf("Play as Jason or Lucia first");
-    const Vals& v = bodyOf(set, w).v;
+    // A body loaded into the slot from its Load row and not yet saved: that is what the Save rows put in the file.
+    const bool fromLoad = g_presets[at].loaded && g_presets[at].who == w && g_presets[at].set == set;
+    const Vals v = fromLoad ? g_presets[at].v : bodyOf(set, w).v;
     if (v.empty()) return notifyf("There is no %s to save yet", kPresetName[set]);
     const int had = g_presets[at].who;  // who the slot held, if anyone: the notice below
     char disp[24];
@@ -7163,7 +7170,7 @@ void onPresetSave(void* u) {
     tm lt{};
     localtime_s(&lt, &t);
     strftime(disp, sizeof disp, "%b %d %H:%M", &lt);
-    const std::string name = std::string(whoName(w)) + " - " + kPresetName[set] + ", " + disp;
+    const std::string name = std::string(whoName(w)) + " - " + kPresetNameAll[set] + ", " + disp;
     const std::string to = presetsDir() + "body" + std::to_string(at + 1) + ".ini";
     CreateDirectoryA(presetsDir().c_str(), nullptr);  // the folders come with it
     std::ofstream f(to, std::ios::binary | std::ios::trunc);
@@ -7206,14 +7213,61 @@ void onPresetDelete(void* u) {
     loadPresets(), makePresetsPage();
     notifyf("Body %d: deleted", at + 1);
 }
+// The empty slot's own rows. Save Current Body puts the body being shaped now (Edit Current Body) into the slot.
+// The three Load rows put one of the three current bodies into the slot to wear while the page is open — the Save
+// rows then put it in the file, and going back takes it off again (HW-SHARE v2: the empty row's extra options).
+void onPresetSaveCur(void* u) {
+    const int at = slotIn(u);
+    if (at < 0 || at >= kPresetSlots) return;
+    const int w = menuWho();
+    if (w < 0) return notifyf("Play as Jason or Lucia first");
+    const Vals& v = bodyOf(CURSET, w).v;
+    if (v.empty()) return notifyf("There is no current body to save yet — shape one in Edit Current Body");
+    const int had = g_presets[at].who;
+    char disp[24];
+    const time_t t = time(nullptr);
+    tm lt{};
+    localtime_s(&lt, &t);
+    strftime(disp, sizeof disp, "%b %d %H:%M", &lt);
+    const std::string name = std::string(whoName(w)) + " - Current Body, " + disp;
+    const std::string to = presetsDir() + "body" + std::to_string(at + 1) + ".ini";
+    CreateDirectoryA(presetsDir().c_str(), nullptr);
+    std::ofstream f(to, std::ios::binary | std::ios::trunc);
+    f << "# Vice Physique: a custom body, saved from the Presets tab.\r\nname=" << name << "\r\nwho=" << whoKey(w) << "\r\nset=cur\r\n" << bodyText(w, v, CURSET);
+    f.close();
+    if (!f.good()) return notifyf("Body %d could not be saved", at + 1);
+    logf("preset saved: Body %d, %s", at + 1, name.c_str());
+    if (g_edit.preview && g_edit.pslot == at) editEnd();
+    loadPresets(), makePresetsPage();
+    if (had >= 0 && had != w) notifyf("Body %d: %s's body replaced with %s's current body", at + 1, whoName(had), whoName(w));
+    else notifyf("Saved to Body %d: %s's current body", at + 1, whoName(w));
+}
+void onPresetLoadCur(void* u) {
+    const int set = slotIn(u) % 4, at = slotIn(u) / 4;
+    if (at < 0 || at >= kPresetSlots || set < 0 || set >= SETS) return;
+    const int w = menuWho();
+    if (w < 0) return notifyf("Play as Jason or Lucia first");
+    if (g_presets[at].who >= 0) return notifyf("Body %d already holds a body — delete it first", at + 1);
+    const Vals& v = bodyOf(set, w).v;
+    if (v.empty()) return notifyf("There is no %s body to load yet", kPresetName[set]);
+    if (g_edit.preview && g_edit.pslot == at) editEnd();
+    g_presets[at] = Preset{};
+    g_presets[at].who = w, g_presets[at].set = set, g_presets[at].v = v, g_presets[at].loaded = true;
+    g_presets[at].name = std::string(whoName(w)) + " - " + kPresetNameAll[set] + " (not saved yet)";
+    presetBeat(at);  // worn now, while the page is open
+    makePresetsPage();  // the root's row flips to Used
+    notifyf("Body %d is wearing %s's %s — the Save rows put it in the slot; going back takes it off", at + 1, whoName(w), kPresetName[set]);
+}
 void presetVis() {
     for (int s = 0; s < kPresetSlots; ++s) {
-        const int used = g_presets[s].who >= 0;
+        const bool used = g_presets[s].who >= 0;
         for (int i = 0; i < SETS; ++i) {
             g_api->item_set_visible(C(), g_presetSet[s][i], used);
             g_api->item_set_visible(C(), g_presetSave[s][i], 1);
+            g_api->item_set_visible(C(), g_presetLoad[s][i], !used);
         }
         g_api->item_set_visible(C(), g_presetDel[s], used);
+        g_api->item_set_visible(C(), g_presetCurSave[s], !used);
     }
 }
 void makePresetSlots(void* c) {
@@ -7225,6 +7279,10 @@ void makePresetSlots(void* c) {
     static const char* const kSave[SETS] = {"Puts the body at Max you have now in this slot. If the slot holds a body, it takes its place.",
                                             "Puts the muscles at Max you have now in this slot. If the slot holds a body, it takes its place.",
                                             "Puts the body at Min you have now in this slot. If the slot holds a body, it takes its place."};
+    static const char* const kLoadName[SETS] = {"Load Current Max Fat Body", "Load Current Max Muscle Body", "Load Current Min Fat Body"};
+    static const char* const kLoad[SETS] = {"Wears the body at Max fat you have now on the character while this page is open, so you can see it. The Save rows put it in this slot; going back takes it off again.",
+                                            "Wears the muscles at Max you have now on the character while this page is open, so you can see them. The Save rows put them in this slot; going back takes them off again.",
+                                            "Wears the body at Min you have now on the character while this page is open, so you can see it. The Save rows put it in this slot; going back takes it off again."};
     for (int s = 0; s < kPresetSlots; ++s) {
         const KeroMenu m = g_presetSlot[s] = g_api->menu_create(c, (std::string("Body ") + std::to_string(s + 1)).c_str());
         if (!m) continue;  // if the page cap were ever hit, a 0 would leave the root's link dead
@@ -7233,6 +7291,8 @@ void makePresetSlots(void* c) {
         for (int i = 0; i < SETS; ++i) g_presetSet[s][i] = g_api->add_action(c, m, kUseName[i], kUse[i], onPresetUse, reinterpret_cast<void*>(intptr_t(s * 4 + i)));
         g_presetDel[s] = g_api->add_action(c, m, "Delete", "Takes the body out of this slot for good. The slot is empty after.", onPresetDelete, u);
         for (int i = 0; i < SETS; ++i) g_presetSave[s][i] = g_api->add_action(c, m, kSaveName[i], kSave[i], onPresetSave, reinterpret_cast<void*>(intptr_t(s * 4 + i)));
+        g_presetCurSave[s] = g_api->add_action(c, m, "Save Current Body", "Puts the body you are shaping now (Edit Current Body) into this slot. If the slot holds a body, it takes its place.", onPresetSaveCur, u);
+        for (int i = 0; i < SETS; ++i) g_presetLoad[s][i] = g_api->add_action(c, m, kLoadName[i], kLoad[i], onPresetLoadCur, reinterpret_cast<void*>(intptr_t(s * 4 + i)));
     }
 }
 void makePresetsPage() {
@@ -7245,7 +7305,7 @@ void makePresetsPage() {
         snprintf(label, sizeof label, used ? "Body %d — Used" : "Body %d — Empty", s + 1);
         g_api->add_link(c, g_presetsPage, label,
                         used ? "Open it to wear the body, set it as one of the three, save a new one over it or delete it."
-                             : "Empty: open it to put one of the bodies you have now in this slot.",
+                             : "Empty: open it to save the bodies you have now, or the current one, into this slot — or load one of them to wear it here first.",
                         g_presetSlot[s]);
     }
     presetVis();  // the slots' rows follow the bodies in them
