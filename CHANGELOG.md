@@ -10,6 +10,23 @@ The mod's code lives in `src/upstream/vice_physique.cpp`, with the changes from 
 inline — `// HW-BOUNCE`, `// HW-MENU`, `// HW-PACE`, `// HW-SHARE`, `// HW-STARTUP` — which are the
 internal changelog of where it diverges from 1.3.4.
 
+## 1.2.0 — 2027-01-01
+
+### Added
+
+- **Shared Vice Hub.** Opening the menu (F6 or LB+Down) now lands on the shared hub that lists
+  Vice Smoke and Vice Physique with their install states; A opens the chosen mod, B returns to the
+  hub, and B from a mod's page comes back to the hub. Works with or without Vice Smoke loaded — when
+  Vice Smoke is running it owns the chord and its hub lists both, so the two hubs are one family.
+- **Menu restyled** to the shared glass chrome — frosted panel, accent underline with a glow,
+  selected-row glow and accent bar — in Physique's amber. The see-through slider and the tab strip
+  are unchanged.
+
+### Changed
+
+- **Build:** the host def gained drawLine/drawBlur/drawGradient and a build script was added for the
+  host shim.
+
 ## 1.1.0 — 2026-12-30
 
 ### Added

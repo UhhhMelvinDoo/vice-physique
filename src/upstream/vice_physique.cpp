@@ -6249,7 +6249,7 @@ void armsTick(Ped me, double dt) {
 
 // HW-FORK: the version Vice Physique reports; the feature base is upstream Heavy Weight 1.3.4 (see
 // CHANGELOG.md). One source for the addon info, the start log and the start notice, so they never disagree.
-constexpr const char* kForkVersion = "1.1.0";
+constexpr const char* kForkVersion = "1.2.0";
 
 void tick(void*, double dt) {
     g_tickThread = GetCurrentThreadId();

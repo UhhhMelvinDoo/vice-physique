@@ -2,6 +2,8 @@
 ; The installed ViceHook.dll lacks 7 of the 0.38.0 SDK def's exports (gravity*, getHookKeyDefault/Name,
 ; passHookKeys, resetHookKeys) — none are needed here, so they stay out of the import table.
 ; Every export below is present in the installed ViceHook.dll (checked 2026-12-30).
+; Hub integration (Vice Smoke rev 9+): eventSubscribe (0x2F) + eventEmit (0x2E) — the hub's
+; mod_request ask + the mod_state report; dumpbin-verified against the installed DLL 2026-12-31.
 LIBRARY ViceHook.dll
 EXPORTS
     scriptRegister
@@ -16,8 +18,13 @@ EXPORTS
     holdGamePad
     drawRect
     drawText
+    drawLine
+    drawBlur
+    drawGradient
     showNotification
     logLine
     getGameBase
     getGameVersion
     getHookVersion
+    eventSubscribe
+    eventEmit

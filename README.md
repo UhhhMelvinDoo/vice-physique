@@ -18,7 +18,7 @@ copy/paste bodies, and a start notice.
 ## Requirements
 
 - GTA VI, Xbox Series build 1.0.2.1 (offline story mode), run under Suspect Native (VISE)
-- ViceHook (the installed one works; the shim links a minimal 17-export import set)
+- ViceHook (the installed one works; the shim links a minimal 19-export import set — eventSubscribe/eventEmit joined for the Vice Hub)
 
 ## In game
 

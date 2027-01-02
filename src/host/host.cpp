@@ -7,11 +7,19 @@
 #include "kero_menu.h"
 #include "main.h"
 #include <cstdio>
+#include <cstring>
 
 static HMODULE g_self = nullptr;
 static bool g_inited = false;
 static double g_lastNow = 0.0;
 static bool g_firstFrame = true;
+static bool g_menuOpenPrev = false;  // mod_state edge detection (Vice Hub)
+
+// Vice Hub (Vice Smoke rev 9+): the hub page asks physique to open through the ViceHook event
+// bus. The handler runs on the script thread (SDK) — menu::setOpen is safe from here.
+static void onHubRequest(const char* /*name*/, const char* json, void* /*ctx*/) {
+    if (json != nullptr && strstr(json, "vice_physique") != nullptr) menu::setOpen(true);
+}
 // XInput button bits (xinput.h's, kept local to avoid the dependency): the shoulders. LB/RB switch
 // tabs while the menu is open, and LB is half of the open chord; both are held from the game while
 // the menu is open (the d-pad is already blocked by VH_BLOCK_PAD_NAV), so neither the chord nor the
@@ -43,6 +51,9 @@ static void scriptMain() {
         if (kerosene_addon_init(&shim::api) != KEROSENE_OK)
             logLine("[Vice Physique host] addon init FAILED - the mod will not run");
         keyboardHandlerRegister(onKeyHook);
+        const int sub = eventSubscribe(g_self, "vice_hub.mod_request", onHubRequest, nullptr);
+        logLine(sub > 0 ? "[Vice Physique host] vice_hub.mod_request subscription ok - the Vice Hub can open the menu"
+                        : "[Vice Physique host] vice_hub.mod_request subscription FAILED - the hub cannot open the menu");
     }
     for (;;) {
         const double t = shim::now();
@@ -51,7 +62,16 @@ static void scriptMain() {
         g_firstFrame = false;
         menu::process();
         shim::processDeferred();  // saved-value restores fire here, "on the next tick, not inside init"
-        if (menu::isOpen()) {
+        // Vice Hub: report the menu's open/close so Vice Smoke's chord/F6 yield while this menu
+        // owns input (the hub scans the plugins dir for the file; this is the running truth).
+        const bool menuOpenNow = menu::isOpen();
+        if (menuOpenNow != g_menuOpenPrev) {
+            g_menuOpenPrev = menuOpenNow;
+            eventEmit("vice_hub.mod_state",
+                      menuOpenNow ? "{\"mod\":\"vice_physique\",\"open\":true}"
+                                  : "{\"mod\":\"vice_physique\",\"open\":false}");
+        }
+        if (menuOpenNow) {
             blockGameInput(VH_BLOCK_KEYBOARD | VH_BLOCK_PAD_NAV);
             holdGamePad(g_self, "Vice Physique", kPadShoulders);
         }

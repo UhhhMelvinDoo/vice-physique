@@ -8,6 +8,7 @@
 #include "main.h"
 #include <algorithm>
 #include <cstdio>
+#include <cstring>
 #include <string>
 #include <unordered_set>
 #include <vector>
@@ -21,6 +22,14 @@ static const DWORD kOpenKey = VK_F6;
 static const DWORD kChordKey = 0x10000;  // LB + D-pad down completed: open only (no real VK, so it can't collide)
 static const DWORD kTabPrev = 0x10001;   // pad: LB — the tab before (no real VK)
 static const DWORD kTabNext = 0x10002;   // pad: RB — the tab after
+
+// Hub yield (Vice Hub, Vice Smoke rev 9+): when Vice Smoke is loaded it owns the open chord and
+// F6 while the menu is closed — its hub page is the entry point, and physique opens through the
+// hub's event (vice_hub.mod_request, host.cpp). Standalone (no Vice Smoke loaded), physique keeps
+// its own open keys, exactly as before.
+static bool hubOwnsOpenKeys() {
+    return GetModuleHandleA("ViceSmoke.asi") != nullptr;
+}
 
 struct Row {
     uint32_t id = 0;
@@ -39,7 +48,21 @@ struct Nav {
     DWORD repeatKey = 0;              // move key held for repeat
     double repeatAt = 0;              // when the next repeat fires
     double repeatSince = 0;           // when the held key went down (adjust keys' steps grow with it)
+    bool hubOpen = false;             // the shared hub page (Vice Smoke / Vice Physique)
+    int hubSel = 0;
+    bool hubPrev = false;             // we dropped into the page from the hub: B returns there
 } nav;
+
+// The shared hub's install state for Vice Smoke: its file in the plugins dir.
+static bool hubSmokeInstalled() {
+    char exe[MAX_PATH] = {};
+    GetModuleFileNameA(nullptr, exe, MAX_PATH);
+    char* sep = strrchr(exe, '\\');
+    if (sep != nullptr) *sep = '\0';
+    char path[MAX_PATH];
+    sprintf_s(path, sizeof path, "%s\\plugins\\ViceSmoke.asi", exe);
+    return GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES;
+}
 
 // ---- tabs (HW-MENU): each area of the menu is a tab, keyed to a page by its title -------------
 // Q/E cycles, 1-4 jumps. Switching is a stack reset: the tab's root page, selection at the top;
@@ -146,6 +169,37 @@ void setOpen(bool open) {
     shim::fireEvent(open ? KEROSENE_EVENT_MENU_OPENED : KEROSENE_EVENT_MENU_CLOSED);
 }
 
+// The shared hub page: opening it lists Vice Smoke and Vice Physique with their
+// install states; A asks Vice Smoke through the event bus or drops into Physique's
+// own page. This is Physique's side of the same hub Vice Smoke draws.
+static void openHub() {
+    if (nav.open) return;
+    nav.open = true;
+    nav.hubOpen = true;
+    nav.hubSel = 0;
+    g_captureInput = true;
+    shim::g.menuOpen = true;
+    nav.queue.clear();
+    nav.down.clear();
+    nav.repeatKey = 0;
+    shim::fireEvent(KEROSENE_EVENT_MENU_OPENED);
+}
+
+static void hubActivate() {
+    if (nav.hubSel == 0) {
+        eventEmit("vice_hub.mod_request", "{\"mod\":\"vice_smoke\"}");
+        setOpen(false);
+        return;
+    }
+    nav.hubOpen = false;  // drop into Physique's own page
+    nav.hubPrev = true;   // B from here returns to the hub
+    nav.stack.clear();
+    if (!shim::g.pages.empty()) nav.stack.push_back(1);
+    nav.sel = 0;
+    nav.scroll = 0;
+    nav.tab = 0;
+}
+
 // ---- key recording (ViceHook's keyboard handler thread; no natives here) ---------
 
 void onKey(DWORD vk, bool downState) {
@@ -155,7 +209,8 @@ void onKey(DWORD vk, bool downState) {
         // LB + D-pad down opens the menu on a pad, in either press order. Open only: while the
         // menu is open these keys do their usual thing (down moves). The press that completes
         // the chord is swallowed, so the menu's own down-move doesn't fire with the opening.
-        if (!nav.open) {
+        // (Yield: with Vice Smoke loaded, the hub owns the chord.)
+        if (!nav.open && !hubOwnsOpenKeys()) {
             if (vk == VK_GAMEPAD_DPAD_DOWN && nav.down.count(VK_GAMEPAD_LEFT_SHOULDER)) {
                 nav.queue.push_back(kChordKey);
                 return;
@@ -166,7 +221,9 @@ void onKey(DWORD vk, bool downState) {
             }
         }
         if (vk == kOpenKey) {
-            nav.queue.push_back(vk);
+            // Yield: closed + Vice Smoke loaded -> the hub owns F6 (physique opens through the
+            // hub's event). Open, F6 always closes, hub or not.
+            if (nav.open || !hubOwnsOpenKeys()) nav.queue.push_back(vk);
         } else if (nav.open && (isMoveKey(vk) || isActionKey(vk))) {
             nav.queue.push_back(vk);
             if (isMoveKey(vk) && nav.repeatKey == 0) {
@@ -277,16 +334,45 @@ static void activate(const std::vector<Row>& rows) {
 }
 
 static void back() {
-    if (nav.stack.size() <= 1) setOpen(false);
-    else {
-        nav.stack.pop_back();
-        nav.sel = 0;
-        nav.scroll = 0;
+    if (nav.stack.size() <= 1) {
+        // we dropped into the page from our own hub: B returns to the hub
+        if (nav.hubPrev) {
+            nav.hubPrev = false;
+            nav.hubOpen = true;
+            return;
+        }
+        // Vice Hub (Vice Smoke rev 9c): at the root page B returns to the shared hub
+        // instead of the game — when the hub exists (Vice Smoke loaded). The ask goes
+        // out and the menu closes here; the hub's handler opens its page on its side
+        // (the mod_state false report follows a tick later). Standalone, B stays the
+        // way out to the game, exactly as before.
+        if (hubOwnsOpenKeys()) {
+            eventEmit("vice_hub.open_request", "{}");
+            setOpen(false);
+            return;
+        }
+        setOpen(false);
+        return;
     }
+    nav.stack.pop_back();
+    nav.sel = 0;
+    nav.scroll = 0;
 }
 
 static void handleKey(DWORD vk, int mult = 1) {
     if (!nav.open) return;
+    if (nav.hubOpen) {
+        switch (vk) {
+            case VK_UP: case 'W': case VK_GAMEPAD_DPAD_UP:
+            case VK_DOWN: case 'S': case VK_GAMEPAD_DPAD_DOWN:
+                nav.hubSel = (nav.hubSel + 1) % 2;
+                break;
+            case VK_RETURN: case VK_GAMEPAD_A: hubActivate(); break;
+            case VK_BACK: case VK_ESCAPE: case VK_GAMEPAD_B: setOpen(false); break;
+            default: break;
+        }
+        return;
+    }
     shim::Page* p = curPage();
     if (!p) { setOpen(false); return; }
     const std::vector<Row> rows = buildRows(*p);
@@ -308,8 +394,8 @@ void process() {
     while (!nav.queue.empty() && guard++ < 8) {
         const DWORD vk = nav.queue.front();
         nav.queue.erase(nav.queue.begin());
-        if (vk == kOpenKey) setOpen(!nav.open);
-        else if (vk == kChordKey) { if (!nav.open) setOpen(true); }
+        if (vk == kOpenKey) { if (nav.open) setOpen(false); else openHub(); }
+        else if (vk == kChordKey) { if (!nav.open) openHub(); }
         else if (vk == 'Q' || vk == kTabPrev) switchTab((nav.tab + kNTabs - 1) % kNTabs);  // HW-MENU: the tabs
         else if (vk == 'E' || vk == kTabNext) switchTab((nav.tab + 1) % kNTabs);
         else if (vk >= '1' && vk < '1' + kNTabs) switchTab(vk - '1');
@@ -358,6 +444,40 @@ static void wrapLines(const std::string& s, size_t perLine, std::vector<std::str
 
 void draw() {
     if (!nav.open) return;
+    if (nav.hubOpen) {
+        // the shared hub: two rows with their install states, the same glass chrome.
+        const float seeA = 1.f - 0.85f * std::min(1.f, std::max(0.f, g_seeThrough * 0.01f));
+        auto a = [seeA](uint32_t c) { return seeA >= 1.f ? c : (c & 0xFFFFFF00u) | uint32_t(float(c & 0xFF) * seeA); };
+        const float panelH = 1.0f - 2.0f * kY0;
+        const uint32_t kAccent = 0xE8A33DFFu;
+        const float kRadius = 0.011f;
+        drawBlur(kX, kY0, kW, panelH, 0.25f, a(0x00000000u));
+        drawGradient(kX, kY0, kW, panelH, a(0x1E2A3CD8u), a(0x090D14F0u), 0, kRadius, 0.0f);
+        drawGradient(kX, kY0, kW, panelH, a(0x4A5C7490u), a(0x2A3648B0u), 0, kRadius, 0.0016f);
+        drawLine(kX + 0.004f, kY0 + 0.0022f, kX + kW - 0.004f, kY0 + 0.0022f, 0.0012f, a(0x3E5068FFu));
+        drawRect(kX, kY0 + kHeadH - 0.005f, kW, 0.005f, a(kAccent));
+        drawText("Vice Hub", kX + kW * 0.5f, kY0 + 0.013f, 0.019f, 0xFFFFFFFFu, 1);
+        const char* names[2] = { "Vice Smoke", "Vice Physique" };
+        const char* states[2] = { hubSmokeInstalled() ? "installed" : "not installed", "installed" };
+        for (int i = 0; i < 2; ++i) {
+            const float y = kY0 + kHeadH + float(i) * kRowH;
+            const bool sel = i == nav.hubSel;
+            if (sel) {
+                drawRect(kX + 0.0015f, y - 0.0015f, kW - 0.003f, kRowH - 0.001f,
+                         (kAccent & 0x00FFFFFFu) | (0x14u << 24));
+                drawRect(kX + 0.003f, y, kW - 0.006f, kRowH - 0.004f, 0x2A5A8FB0u);
+                drawRect(kX + 0.003f, y, 0.004f, kRowH - 0.004f, kAccent);
+            }
+            drawText(names[i], kX + 0.009f, y + 0.005f, 0.0145f, sel ? 0xFFFFFFFFu : 0xB9C6D4FFu, 0);
+            drawText(states[i], kX + kW - 0.009f, y + 0.005f, 0.0145f,
+                     i == 0 ? (hubSmokeInstalled() ? 0x7CE08AFFu : 0x6B7684FFu) : 0x7CE08AFFu, 2);
+        }
+        const float footY = 1.0f - kY0 - kFootH;
+        drawLine(kX + 0.004f, footY, kX + kW - 0.004f, footY, 0.0016f, a(0x3A4A60C0u));
+        drawText("Up/Down move   A open   B back   F6 or LB+Down open",
+                 kX + kW * 0.5f, 1.0f - kY0 - 0.017f, 0.0105f, 0x8494A6FFu, 1);
+        return;
+    }
     shim::Page* p = curPage();
     if (!p) { setOpen(false); return; }
     const std::vector<Row> rows = buildRows(*p);
@@ -375,9 +495,21 @@ void draw() {
     // character shows through; the text and rows stay as they are.
     const float seeA = 1.f - 0.85f * std::min(1.f, std::max(0.f, g_seeThrough * 0.01f));
     auto a = [seeA](uint32_t c) { return seeA >= 1.f ? c : (c & 0xFFFFFF00u) | uint32_t(float(c & 0xFF) * seeA); };
-    drawRect(kX, kY0, kW, 1.0f - 2.0f * kY0, a(0x0D1117F2u));            // panel
-    drawRect(kX, kY0, kW, kHeadH, a(0x1B2838FFu));                       // title bar
-    drawText(p->title.c_str(), kX + kW * 0.5f, kY0 + 0.011f, 0.019f, 0xFFFFFFFFu, 1);
+    // the shared glass chrome (same family as Vice Smoke's menu): blur behind, a
+    // translucent rounded gradient over it, a faint rounded outline; the header is
+    // the glass's lighter top closed by the accent underline with a glow above it.
+    const float panelH = 1.0f - 2.0f * kY0;
+    const uint32_t kAccent = 0xE8A33DFFu;  // Vice Physique's amber
+    const float kRadius = 0.011f;
+    auto tint = [](uint32_t c, uint8_t al) { return (c & 0x00FFFFFFu) | (uint32_t(al) << 24); };
+    drawBlur(kX, kY0, kW, panelH, 0.25f, a(0x00000000u));
+    drawGradient(kX, kY0, kW, panelH, a(0x1E2A3CD8u), a(0x090D14F0u), 0, kRadius, 0.0f);
+    drawGradient(kX, kY0, kW, panelH, a(0x4A5C7490u), a(0x2A3648B0u), 0, kRadius, 0.0016f);
+    drawLine(kX + 0.004f, kY0 + 0.0022f, kX + kW - 0.004f, kY0 + 0.0022f, 0.0012f, a(0x3E5068FFu));
+    drawRect(kX, kY0 + kHeadH - 0.005f, kW, 0.005f, a(kAccent));
+    drawLine(kX + 0.004f, kY0 + kHeadH - 0.008f, kX + kW - 0.004f, kY0 + kHeadH - 0.008f, 0.0012f,
+             a(tint(kAccent, 0x50)));
+    drawText(p->title.c_str(), kX + kW * 0.5f, kY0 + 0.013f, 0.019f, 0xFFFFFFFFu, 1);
     // HW-MENU: the tab strip, in place of the old breadcrumb: the tabs are the context now.
     const float tabW = kW / float(kNTabs);
     for (int t = 0; t < kNTabs; ++t) {
@@ -394,7 +526,11 @@ void draw() {
         shim::Item& it = *r.it;
         const float y = bodyY + float(i - first) * kRowH;
         const bool selRow = r.selectable && i == nav.sel;
-        if (selRow) drawRect(kX + 0.003f, y, kW - 0.006f, kRowH - 0.004f, 0x2E6DA4D0u);
+        if (selRow) {
+            drawRect(kX + 0.0015f, y - 0.0015f, kW - 0.003f, kRowH - 0.001f, tint(kAccent, 0x14));
+            drawRect(kX + 0.003f, y, kW - 0.006f, kRowH - 0.004f, 0x2A5A8FB0u);
+            drawRect(kX + 0.003f, y, 0.004f, kRowH - 0.004f, kAccent);
+        }
         const uint32_t col = r.selectable ? (selRow ? 0xFFFFFFFFu : 0xB9C6D4FFu)
                                           : (it.kind == shim::K_HEADER ? 0x7FA8C9FFu : 0x8B98A8FFu);
         drawText(it.label.c_str(), kX + 0.009f, y + 0.005f, 0.0145f, col, 0);
@@ -411,7 +547,7 @@ void draw() {
     }
 
     const float footY = 1.0f - kY0 - kFootH;
-    drawRect(kX, footY, kW, kFootH, a(0x11161DF0u));
+    drawLine(kX + 0.004f, footY, kX + kW - 0.004f, footY, 0.0016f, a(0x3A4A60C0u));
     std::vector<std::string> lines;
     if (nav.sel >= 0 && nav.sel < int(rows.size())) {
         wrapLines(rows[size_t(nav.sel)].it->description, 95, lines);
